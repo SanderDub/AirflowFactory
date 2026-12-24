@@ -1,5 +1,6 @@
 """Loads and runs generated DAGs in a real Airflow. Skipped when it is not installed."""
 
+import importlib
 import json
 import os
 import sqlite3
@@ -9,12 +10,14 @@ from pathlib import Path
 
 import pytest
 
+from airflowfactory.catalog import ACTIVITY_TYPES
 from airflowfactory.codegen import generate
 from airflowfactory.validation import validate
 from test_backend import act, pipe
 
 pytest.importorskip("airflow")
 
+INT = {"name": "n", "type": "int", "value": "42"}
 NOTEBOOK = {
     "nbformat": 4, "nbformat_minor": 5,
     "metadata": {"kernelspec": {"name": "python3", "display_name": "py", "language": "python"}},
@@ -51,24 +54,42 @@ def write(home: Path, pipeline) -> None:
 
 def test_every_activity_type_loads(home):
     write(home, pipe(
-        act("nb", "notebook", input="a.ipynb", output="b.ipynb", parameters={"n": "1"}),
+        act("nb", "notebook", input="a.ipynb", output="b.ipynb", parameters=[INT]),
         act("query", "sql", conn_id="db", sql="select 1\nfrom x"),
         act("models", "dbt"), act("code", "python"), act("shell"),
-        act("child", "pipeline", pipeline="other", parameters={"x": "1"}),
-        act("call", "http", conn_id="api", endpoint="/x", headers={"A": "b"}, body="{}"),
-        act("pause", "wait"),
-        id="all_types", schedule="0 6 * * *", tags=["t"], parameters={"env": "dev"},
-        description="Test 'quotes'",
+        act("child", "pipeline", pipeline="other", parameters=[INT]),
+        act("call", "http", conn_id="api", endpoint="/x", headers=[{"name": "A", "type": "string", "value": "b"}], body="{}"),
+        act("Even pauze", "wait") | {"description": "x", "retries": 2, "timeout_seconds": 43200},
+        act("Uit", "sql") | {"active": False},
+        id="all_types", schedule="0 6 * * *", tags=["t"], parameters=[INT],
+        description="Test 'quotes'", name="Alle typen", end_date="2030-12-31",
     ))
     script = (
         "from airflow.dag_processing.dagbag import DagBag; import sys\n"
         f"bag = DagBag({str(home / 'dags' / 'all_types.py')!r})\n"
         "assert not bag.import_errors, bag.import_errors\n"
-        "assert len(bag.dags['all_types'].tasks) == 8\n"
+        "assert len(bag.dags['all_types'].tasks) == 9\n"
     )
     result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True,
                             env={**os.environ, "AIRFLOW_HOME": str(home)})
     assert result.returncode == 0, result.stderr
+
+
+def test_templated_flags_match_airflow():
+    """The editor offers dynamic content only where Airflow renders templates."""
+    for definition in ACTIVITY_TYPES.values():
+        for field in definition.fields:
+            # Give every field a recognisable value and see which argument it ends up in.
+            sample = [INT] if field.kind in ("parameters", "headers") else "zzz"
+            if field.kind in ("boolean", "number", "select") or field.language == "python":
+                assert not field.templated
+                continue
+            rendered = definition.render("x", definition.values({}) | {
+                "wait": True, "code": "pass", field.name: sample})
+            operator = getattr(importlib.import_module(rendered.module), rendered.operator)
+            used = [k for k, v in rendered.kwargs.items() if "zzz" in str(v) or v == {"n": 42}]
+            assert used and field.templated == all(
+                k in operator.template_fields for k in used), (definition.type, field.name)
 
 
 def test_pipeline_runs(home):
@@ -80,7 +101,7 @@ def test_pipeline_runs(home):
     write(home, pipe(
         act("create_table", "sql", conn_id="db", sql="create table log (name text)"),
         act("run_notebook", "notebook", input=str(notebook), output=str(home / "out.ipynb"),
-            parameters={"n": "42"}),
+            parameters=[INT]),
         act("breaks", "python", code='raise RuntimeError("expected")'),
         act("on_success", "sql", conn_id="db", sql=append.format("success")),
         act("on_failure", "sql", conn_id="db", sql=append.format("failure")),

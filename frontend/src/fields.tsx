@@ -1,83 +1,182 @@
 import { python } from "@codemirror/lang-python";
 import { sql } from "@codemirror/lang-sql";
+import {
+  Button,
+  Checkbox,
+  Combobox,
+  Dropdown,
+  Input,
+  InfoLabel,
+  Link,
+  Option,
+} from "@fluentui/react-components";
+import { AddRegular, DeleteRegular } from "@fluentui/react-icons";
 import CodeMirror from "@uiw/react-codemirror";
-import { type ReactNode, useEffect, useId, useState } from "react";
-import type { FieldDef, ParamValue } from "./api";
+import { type FocusEvent, type ReactElement, type ReactNode, useEffect, useState } from "react";
+import type { FieldDef, Parameter, ParamValue } from "./api";
 
 export const LANGUAGES = { python: [python()], sql: [sql()], text: [] };
 
+/** Label on the left, control on the right. `control` receives the label's accessible name. */
 export function Row(props: {
   label: string;
   required?: boolean;
-  help?: string;
+  info?: string;
   error?: string;
-  htmlFor?: string;
+  wide?: boolean;
   children: ReactNode;
 }) {
   return (
-    <div className="row">
-      <label htmlFor={props.htmlFor}>
+    <div className={`row ${props.wide ? "wide" : ""}`}>
+      <InfoLabel info={props.info} required={props.required}>
         {props.label}
-        {props.required && <span className="required"> *</span>}
-      </label>
-      <div>
+      </InfoLabel>
+      <div className="control">
         {props.children}
-        {props.error && <div className="field-error">{props.error}</div>}
-        {props.help && <div className="help">{props.help}</div>}
+        {props.error && (
+          <div className="field-error" role="alert">
+            {props.error}
+          </div>
+        )}
       </div>
     </div>
   );
 }
 
-/** Edits a name -> value mapping; keeps its own rows so names can be typed freely. */
-export function KeyValue(props: {
+const TYPES: Record<Parameter["type"], string> = {
+  string: "String",
+  int: "Int",
+  float: "Float",
+  bool: "Bool",
+};
+
+export function ParameterTable(props: {
   label: string;
-  value: Record<string, string>;
-  onChange: (value: Record<string, string>) => void;
+  typed?: boolean;
+  valueLabel?: string;
+  items: Parameter[];
+  onChange: (items: Parameter[]) => void;
+  onDynamic?: (value: string, apply: (value: string) => void) => void;
 }) {
-  const [rows, setRows] = useState(() => Object.entries(props.value));
-  useEffect(() => {
-    // Follow changes from outside, but not the echo of our own edits.
-    setRows((current) =>
-      JSON.stringify(Object.fromEntries(current)) === JSON.stringify(props.value)
-        ? current
-        : Object.entries(props.value),
-    );
-  }, [props.value]);
-  const update = (next: [string, string][]) => {
-    setRows(next);
-    props.onChange(Object.fromEntries(next));
-  };
-  const edit = (index: number, row: [string, string]) =>
-    update(rows.map((r, i) => (i === index ? row : r)));
+  const { items, onChange, typed = true } = props;
+  const [checked, setChecked] = useState<Set<number>>(new Set());
+  const [focused, setFocused] = useState<number | null>(null);
+  const edit = (index: number, change: Partial<Parameter>) =>
+    onChange(items.map((item, i) => (i === index ? { ...item, ...change } : item)));
   return (
-    <div className="keyvalue">
-      {rows.map(([key, value], index) => (
-        <div key={index}>
-          <input
-            aria-label={`${props.label}: naam ${index + 1}`}
-            placeholder="naam"
-            value={key}
-            onChange={(e) => edit(index, [e.target.value, value])}
-          />
-          <input
-            aria-label={`${props.label}: waarde ${index + 1}`}
-            placeholder="waarde"
-            value={value}
-            onChange={(e) => edit(index, [key, e.target.value])}
-          />
-          <button
-            type="button"
-            aria-label={`${props.label}: verwijder regel ${index + 1}`}
-            onClick={() => update(rows.filter((_, i) => i !== index))}
-          >
-            ✕
-          </button>
-        </div>
-      ))}
-      <button type="button" onClick={() => update([...rows, ["", ""]])}>
-        + Toevoegen
-      </button>
+    <div className="parameters">
+      <div>
+        <Button
+          appearance="subtle"
+          icon={<AddRegular />}
+          onClick={() => onChange([...items, { name: "", type: "string", value: "" }])}
+        >
+          Nieuw
+        </Button>
+        <Button
+          appearance="subtle"
+          icon={<DeleteRegular />}
+          disabled={checked.size === 0}
+          onClick={() => {
+            onChange(items.filter((_, i) => !checked.has(i)));
+            setChecked(new Set());
+          }}
+        >
+          Verwijderen
+        </Button>
+      </div>
+      {items.length > 0 && (
+        <table aria-label={props.label}>
+          <thead>
+            <tr>
+              <th>
+                <Checkbox
+                  aria-label="Alles selecteren"
+                  checked={checked.size === items.length ? true : checked.size ? "mixed" : false}
+                  onChange={(_, d) =>
+                    setChecked(new Set(d.checked === true ? items.keys() : []))
+                  }
+                />
+              </th>
+              <th>Naam</th>
+              {typed && <th>Type</th>}
+              <th>{props.valueLabel ?? "Waarde"}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {items.map((item, index) => (
+              <tr key={index}>
+                <td>
+                  <Checkbox
+                    aria-label={`Rij ${index + 1} selecteren`}
+                    checked={checked.has(index)}
+                    onChange={() => {
+                      const next = new Set(checked);
+                      if (!next.delete(index)) next.add(index);
+                      setChecked(next);
+                    }}
+                  />
+                </td>
+                <td>
+                  <Input
+                    aria-label={`Naam ${index + 1}`}
+                    value={item.name}
+                    onChange={(_, d) => edit(index, { name: d.value })}
+                  />
+                </td>
+                {typed && (
+                  <td>
+                    <Dropdown
+                      aria-label={`Type ${index + 1}`}
+                      style={{ minWidth: 110 }}
+                      value={TYPES[item.type]}
+                      selectedOptions={[item.type]}
+                      onOptionSelect={(_, d) =>
+                        edit(index, { type: d.optionValue as Parameter["type"] })
+                      }
+                    >
+                      {Object.entries(TYPES).map(([value, label]) => (
+                        <Option key={value} value={value}>
+                          {label}
+                        </Option>
+                      ))}
+                    </Dropdown>
+                  </td>
+                )}
+                <td onFocus={() => setFocused(index)} onBlur={(e) => leaves(e) && setFocused(null)}>
+                  <Input
+                    aria-label={`${props.valueLabel ?? "Waarde"} ${index + 1}`}
+                    placeholder={item.type === "bool" ? "true of false" : undefined}
+                    value={item.value}
+                    onChange={(_, d) => edit(index, { value: d.value })}
+                  />
+                  {props.onDynamic && focused === index && (
+                    <DynamicLink
+                      onClick={() =>
+                        props.onDynamic!(item.value, (value) => edit(index, { value }))
+                      }
+                    />
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </div>
+  );
+}
+
+/** Does the focus move out of the element that the handler is on? */
+const leaves = (e: FocusEvent) => !e.currentTarget.contains(e.relatedTarget);
+
+function DynamicLink({ onClick }: { onClick: () => void }) {
+  return (
+    <div>
+      {/* Keep the focus in the field, or this link would vanish before the click. */}
+      <Link as="button" onMouseDown={(e) => e.preventDefault()} onClick={onClick}>
+        Dynamische inhoud toevoegen
+      </Link>
     </div>
   );
 }
@@ -87,74 +186,185 @@ export function FieldInput(props: {
   field: FieldDef;
   value: ParamValue;
   error?: string;
-  pipelineIds: string[];
+  pipelines: { id: string; name: string }[];
   onChange: (value: ParamValue) => void;
+  onDynamic: (value: string, apply: (value: string) => void) => void;
 }) {
   const { field, value, onChange } = props;
-  const id = useId();
+  const [focused, setFocused] = useState(false);
+  const text = String(value);
+  const label = field.label;
+
+  let control: ReactElement;
+  if (field.kind === "code") {
+    control = (
+      <CodeMirror
+        className="code-input"
+        value={text}
+        extensions={LANGUAGES[field.language]}
+        minHeight="120px"
+        maxHeight="360px"
+        aria-label={label}
+        basicSetup={{ foldGutter: false }}
+        onChange={onChange}
+      />
+    );
+  } else if (field.kind === "boolean") {
+    control = (
+      <Checkbox
+        aria-label={label}
+        checked={value === true}
+        onChange={(_, d) => onChange(d.checked === true)}
+      />
+    );
+  } else if (field.kind === "parameters" || field.kind === "headers") {
+    control = (
+      <ParameterTable
+        label={label}
+        typed={field.kind === "parameters"}
+        items={value as Parameter[]}
+        onChange={onChange}
+        onDynamic={field.templated ? props.onDynamic : undefined}
+      />
+    );
+  } else if (field.kind === "select") {
+    control = (
+      <Dropdown
+        aria-label={label}
+        value={text}
+        selectedOptions={[text]}
+        onOptionSelect={(_, d) => onChange(d.optionValue ?? "")}
+      >
+        {field.options.map((option) => (
+          <Option key={option}>{option}</Option>
+        ))}
+      </Dropdown>
+    );
+  } else if (field.kind === "pipeline") {
+    control = (
+      <PipelinePicker label={label} value={text} pipelines={props.pipelines} onChange={onChange} />
+    );
+  } else {
+    control = (
+      <Input
+        aria-label={label}
+        type={field.kind === "number" ? "number" : "text"}
+        min={0}
+        value={text}
+        onChange={(_, d) =>
+          onChange(field.kind === "number" && d.value !== "" ? Number(d.value) : d.value)
+        }
+      />
+    );
+  }
+  const isTable = field.kind === "parameters" || field.kind === "headers";
   return (
     <Row
-      label={field.label}
+      label={label}
       required={field.required}
-      help={field.help}
+      info={field.help || undefined}
       error={props.error}
-      htmlFor={id}
+      wide={field.kind === "code" || isTable}
     >
-      {field.kind === "code" ? (
-        <CodeMirror
-          value={String(value)}
-          extensions={LANGUAGES[field.language]}
-          minHeight="110px"
-          maxHeight="320px"
-          aria-label={field.label}
-          onChange={onChange}
-        />
-      ) : field.kind === "boolean" ? (
-        <input
-          id={id}
-          type="checkbox"
-          checked={value === true}
-          onChange={(e) => onChange(e.target.checked)}
-        />
-      ) : field.kind === "keyvalue" ? (
-        <KeyValue
-          label={field.label}
-          value={value as Record<string, string>}
-          onChange={onChange}
-        />
-      ) : field.kind === "select" ? (
-        <select id={id} value={String(value)} onChange={(e) => onChange(e.target.value)}>
-          {field.options.map((option) => (
-            <option key={option}>{option}</option>
-          ))}
-        </select>
-      ) : field.kind === "number" ? (
-        <input
-          id={id}
-          type="number"
-          min={0}
-          value={String(value)}
-          onChange={(e) =>
-            onChange(e.target.value === "" ? "" : Number(e.target.value))
-          }
-        />
-      ) : (
-        <>
-          <input
-            id={id}
-            value={String(value)}
-            list={field.kind === "pipeline" ? `${id}-list` : undefined}
-            onChange={(e) => onChange(e.target.value)}
-          />
-          {field.kind === "pipeline" && (
-            <datalist id={`${id}-list`}>
-              {props.pipelineIds.map((p) => (
-                <option key={p} value={p} />
-              ))}
-            </datalist>
-          )}
-        </>
-      )}
+      <div onFocus={() => setFocused(true)} onBlur={(e) => leaves(e) && setFocused(false)}>
+        {control}
+        {focused && field.templated && !isTable && (
+          <DynamicLink onClick={() => props.onDynamic(text, onChange)} />
+        )}
+      </div>
     </Row>
+  );
+}
+
+function PipelinePicker(props: {
+  label: string;
+  value: string;
+  pipelines: { id: string; name: string }[];
+  onChange: (value: string) => void;
+}) {
+  const shown = props.pipelines.find((p) => p.id === props.value)?.name ?? props.value;
+  const [query, setQuery] = useState(shown);
+  useEffect(() => setQuery(shown), [shown]);
+  const matches = props.pipelines.filter(
+    (p) => query === shown || p.name.toLowerCase().includes(query.toLowerCase()),
+  );
+  return (
+    <Combobox
+      aria-label={props.label}
+      freeform
+      placeholder="Kies een pipeline of typ een DAG-ID"
+      value={query}
+      selectedOptions={[props.value]}
+      onChange={(e) => setQuery(e.target.value)}
+      onOptionSelect={(_, d) => props.onChange(d.optionValue ?? "")}
+      onBlur={() => query !== shown && props.onChange(query.trim())}
+    >
+      {matches.map((p) => (
+        <Option key={p.id} value={p.id}>
+          {p.name}
+        </Option>
+      ))}
+    </Combobox>
+  );
+}
+
+/** A duration as d.hh:mm:ss, the notation Data Factory uses. */
+export function formatDuration(seconds: number): string {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const time = [Math.floor((seconds % 86400) / 3600), Math.floor((seconds % 3600) / 60), seconds % 60];
+  return `${Math.floor(seconds / 86400)}.${time.map(pad).join(":")}`;
+}
+
+export function parseDuration(text: string): number | null {
+  const match = /^(?:(\d+)\.)?(\d{1,2}):(\d{2}):(\d{2})$/.exec(text.trim());
+  if (!match) return null;
+  const [days, hours, minutes, seconds] = match.slice(1).map((part) => Number(part ?? 0));
+  if (hours > 23 || minutes > 59 || seconds > 59) return null;
+  const total = days * 86400 + hours * 3600 + minutes * 60 + seconds;
+  return total >= 1 && total <= 604800 ? total : null;
+}
+
+export function DurationInput(props: { value: number | null; onChange: (value: number | null) => void }) {
+  const [text, setText] = useState(props.value === null ? "" : formatDuration(props.value));
+  const invalid = text.trim() !== "" && parseDuration(text) === null;
+  return (
+    <>
+      <Input
+        aria-label="Time-out"
+        value={text}
+        onChange={(_, d) => {
+          setText(d.value);
+          const seconds = parseDuration(d.value);
+          if (seconds !== null || d.value.trim() === "") props.onChange(seconds);
+        }}
+        onBlur={() => setText(props.value === null ? "" : formatDuration(props.value))}
+      />
+      {invalid && <div className="field-error">Gebruik d.uu:mm:ss, van 1 seconde tot 7 dagen.</div>}
+    </>
+  );
+}
+
+export function IntegerInput(props: {
+  label: string;
+  value: number;
+  min: number;
+  max: number;
+  onChange: (value: number) => void;
+}) {
+  const [text, setText] = useState(String(props.value));
+  return (
+    <Input
+      aria-label={props.label}
+      type="number"
+      min={props.min}
+      max={props.max}
+      value={text}
+      onChange={(_, d) => {
+        setText(d.value);
+        const value = Number.parseInt(d.value, 10);
+        if (value >= props.min && value <= props.max) props.onChange(value);
+      }}
+      onBlur={() => setText(String(props.value))}
+    />
   );
 }

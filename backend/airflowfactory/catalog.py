@@ -12,18 +12,20 @@ from typing import Any, Literal
 
 from pydantic import BaseModel
 
-from .pysource import Raw, indent_code, scalars
+from .pysource import Raw, duration, indent_code, parameters
 
 
 class FieldDef(BaseModel):
     name: str
     label: str
-    kind: Literal["text", "code", "boolean", "number", "keyvalue", "select", "pipeline"] = "text"
+    kind: Literal["text", "code", "boolean", "number", "parameters", "headers", "select", "pipeline"] = "text"
     required: bool = False
     default: Any = ""
     help: str = ""
     language: Literal["sql", "python", "text"] = "text"
     options: list[str] = []
+    templated: bool = False  # does Airflow render Jinja templates in this field?
+    advanced: bool = False
 
 
 @dataclass
@@ -71,7 +73,7 @@ BASH_MODULE = "airflow.providers.standard.operators.bash"
 def _notebook(name: str, p: dict[str, Any]) -> Rendered:
     kwargs = {"input_nb": p["input"], "output_nb": p["output"]}
     if p["parameters"]:
-        kwargs["parameters"] = scalars(p["parameters"])
+        kwargs["parameters"] = parameters(p["parameters"])
     if p["kernel"]:
         kwargs["kernel_name"] = p["kernel"]
     return Rendered(
@@ -117,7 +119,7 @@ def _bash(name: str, p: dict[str, Any]) -> Rendered:
 def _http(name: str, p: dict[str, Any]) -> Rendered:
     kwargs = {"http_conn_id": p["conn_id"], "endpoint": p["endpoint"], "method": p["method"]}
     if p["headers"]:
-        kwargs["headers"] = dict(p["headers"])
+        kwargs["headers"] = parameters(p["headers"])
     if p["body"]:
         kwargs["data"] = p["body"]
     return Rendered("HttpOperator", "airflow.providers.http.operators.http", kwargs)
@@ -131,7 +133,7 @@ def _pipeline(name: str, p: dict[str, Any]) -> Rendered:
     if p["wait"]:
         kwargs["poke_interval"] = 15
     if p["parameters"]:
-        kwargs["conf"] = scalars(p["parameters"])
+        kwargs["conf"] = parameters(p["parameters"])
     return Rendered(
         "TriggerDagRunOperator", "airflow.providers.standard.operators.trigger_dagrun", kwargs
     )
@@ -142,58 +144,56 @@ def _wait(name: str, p: dict[str, Any]) -> Rendered:
         "WaitSensor",
         "airflow.providers.standard.sensors.time_delta",
         # Deferrable: waiting happens in the triggerer and holds no worker slot.
-        {"time_to_wait": Raw(f"timedelta(seconds={int(p['seconds'])})"), "deferrable": True},
+        {"time_to_wait": duration(p["seconds"]), "deferrable": True},
     )
 
-
-_TYPED = "Getallen, true/false en null krijgen hun eigen type; de rest is tekst."
 
 ACTIVITY_TYPES: dict[str, ActivityType] = {
     a.type: a
     for a in [
         ActivityType(
-            "notebook", "Notebook", "Transformatie", "📓", "#e8710a",
+            "notebook", "Notebook", "Transformatie", "notebook", "#0f6cbd",
             "Voert een Jupyter-notebook uit met Papermill.",
             "apache-airflow-providers-papermill", _notebook,
             [
-                FieldDef(name="input", label="Notebook", required=True,
+                FieldDef(name="input", label="Notebook", required=True, templated=True,
                          help="Pad of URL, bijv. /opt/airflow/notebooks/laden.ipynb"),
-                FieldDef(name="output", label="Uitvoer", required=True,
+                FieldDef(name="output", label="Uitvoer", required=True, templated=True,
                          help="Bijv. /opt/airflow/notebooks/out/laden_{{ ds }}.ipynb"),
-                FieldDef(name="parameters", label="Parameters", kind="keyvalue", default={},
-                         help=_TYPED),
-                FieldDef(name="kernel", label="Kernel",
+                FieldDef(name="parameters", label="Parameters", kind="parameters", default=[],
+                         templated=True),
+                FieldDef(name="kernel", label="Kernel", templated=True, advanced=True,
                          help="Leeg = de kernel uit het notebook"),
             ],
         ),
         ActivityType(
-            "sql", "SQL", "Transformatie", "🛢️", "#0b6fc2",
+            "sql", "SQL-script", "Transformatie", "database", "#5c2e91",
             "Voert SQL uit op een Airflow-connectie (Postgres, Trino, DuckDB, ...).",
             "apache-airflow-providers-common-sql", _sql,
             [
-                FieldDef(name="conn_id", label="Connectie-ID", required=True,
+                FieldDef(name="conn_id", label="Connectie-ID", required=True, templated=True,
                          help="De naam van de connectie in Airflow"),
-                FieldDef(name="sql", label="SQL", kind="code", language="sql", required=True),
+                FieldDef(name="sql", label="SQL", kind="code", language="sql", required=True, templated=True),
                 FieldDef(name="push_result", label="Resultaat doorgeven (XCom)", kind="boolean",
                          default=False, help="Alleen voor kleine resultaten"),
             ],
         ),
         ActivityType(
-            "dbt", "dbt", "Transformatie", "🔶", "#d9480f",
+            "dbt", "dbt", "Transformatie", "transform", "#d9480f",
             "Draait een dbt-commando; dbt moet op de worker staan.",
             STANDARD, _dbt,
             [
                 FieldDef(name="command", label="Commando", kind="select", default="build",
                          required=True,
                          options=["build", "run", "test", "seed", "snapshot"]),
-                FieldDef(name="project_dir", label="Projectmap", required=True,
+                FieldDef(name="project_dir", label="Projectmap", required=True, templated=True,
                          default="/opt/airflow/dbt"),
-                FieldDef(name="select", label="Selectie", help="Bijv. staging.klanten+"),
-                FieldDef(name="target", label="Target"),
+                FieldDef(name="select", label="Selectie", templated=True, help="Bijv. staging.klanten+"),
+                FieldDef(name="target", label="Target", templated=True, advanced=True),
             ],
         ),
         ActivityType(
-            "python", "Python", "Code", "🐍", "#2f7d4f",
+            "python", "Python", "Code", "python", "#2b6a99",
             "Voert een stuk Python uit. `context` bevat de Airflow-context.",
             STANDARD, _python,
             [
@@ -203,41 +203,42 @@ ACTIVITY_TYPES: dict[str, ActivityType] = {
             ],
         ),
         ActivityType(
-            "bash", "Shell-script", "Code", "⌨️", "#495057",
+            "bash", "Shell-script", "Code", "terminal", "#424242",
             "Voert een shell-commando uit op de worker.",
             STANDARD, _bash,
-            [FieldDef(name="command", label="Commando", kind="code", required=True)],
+            [FieldDef(name="command", label="Commando", kind="code", required=True, templated=True)],
         ),
         ActivityType(
-            "pipeline", "Pipeline uitvoeren", "Orkestratie", "🔗", "#7048e8",
+            "pipeline", "Pipeline aanroepen", "Orkestratie", "pipeline", "#117865",
             "Start een andere pipeline (DAG).",
             STANDARD, _pipeline,
             [
-                FieldDef(name="pipeline", label="Pipeline", kind="pipeline", required=True,
+                FieldDef(name="pipeline", label="Pipeline", kind="pipeline", required=True, templated=True,
                          help="Een pipeline uit deze app, of de DAG-ID van een andere DAG"),
                 FieldDef(name="wait", label="Wachten tot deze klaar is", kind="boolean",
                          default=True),
-                FieldDef(name="parameters", label="Parameters", kind="keyvalue", default={},
-                         help=_TYPED),
+                FieldDef(name="parameters", label="Parameters", kind="parameters", default=[],
+                         templated=True),
             ],
         ),
         ActivityType(
-            "http", "Web (HTTP)", "Orkestratie", "🌐", "#0c8599",
+            "http", "Web", "Orkestratie", "web", "#0078d4",
             "Roept een HTTP-endpoint aan via een Airflow-connectie.",
             "apache-airflow-providers-http", _http,
             [
-                FieldDef(name="conn_id", label="Connectie-ID", required=True,
+                FieldDef(name="conn_id", label="Connectie-ID", required=True, templated=True,
                          help="De connectie bevat host en inloggegevens"),
                 FieldDef(name="method", label="Methode", kind="select", default="GET",
                          required=True, options=["GET", "POST", "PUT", "PATCH", "DELETE"]),
-                FieldDef(name="endpoint", label="Endpoint", required=True,
+                FieldDef(name="endpoint", label="Endpoint", required=True, templated=True,
                          help="Bijv. /api/v1/refresh"),
-                FieldDef(name="headers", label="Headers", kind="keyvalue", default={}),
-                FieldDef(name="body", label="Body", kind="code"),
+                FieldDef(name="headers", label="Headers", kind="headers", default=[],
+                         templated=True, advanced=True),
+                FieldDef(name="body", label="Body", kind="code", templated=True, advanced=True),
             ],
         ),
         ActivityType(
-            "wait", "Wachten", "Orkestratie", "⏱️", "#868e96",
+            "wait", "Wachten", "Orkestratie", "wait", "#8a5a00",
             "Wacht een vaste tijd, zonder een worker bezet te houden.",
             STANDARD, _wait,
             [FieldDef(name="seconds", label="Seconden", kind="number", required=True,

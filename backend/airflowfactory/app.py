@@ -9,20 +9,15 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from .catalog import ACTIVITY_TYPES
-from .codegen import generate
 from .spec import Pipeline, PipelineId
 from .store import NotOurFile, Store
-from .validation import Issue, validate
+from .validation import CheckResult, check
 
 
 class PipelineSummary(BaseModel):
     id: str
+    name: str
     published: bool
-
-
-class ValidationResult(BaseModel):
-    issues: list[Issue]
-    code: str | None = None
 
 
 def create_app(store: Store, static_dir: Path | None = None) -> FastAPI:
@@ -41,7 +36,9 @@ def create_app(store: Store, static_dir: Path | None = None) -> FastAPI:
     @app.get("/api/pipelines")
     def list_pipelines() -> list[PipelineSummary]:
         return [
-            PipelineSummary(id=i, published=store.published_source(i) is not None)
+            PipelineSummary(
+                id=i, name=load(i).name or i, published=store.published_source(i) is not None
+            )
             for i in store.list_ids()
         ]
 
@@ -63,24 +60,23 @@ def create_app(store: Store, static_dir: Path | None = None) -> FastAPI:
         store.delete(pipeline_id)
 
     @app.post("/api/validate")
-    def validate_pipeline(pipeline: Pipeline) -> ValidationResult:
-        issues = validate(pipeline)
-        return ValidationResult(issues=issues, code=None if issues else generate(pipeline))
+    def validate_pipeline(pipeline: Pipeline) -> CheckResult:
+        return check(pipeline)
 
     @app.post("/api/pipelines/{pipeline_id}/publish")
-    def publish_pipeline(pipeline_id: PipelineId) -> ValidationResult:
+    def publish_pipeline(pipeline_id: PipelineId) -> CheckResult:
         """Write the saved draft to the DAGs folder, if it is valid."""
         pipeline = load(pipeline_id)
-        if issues := validate(pipeline):
-            raise HTTPException(422, [i.model_dump() for i in issues])
-        source = generate(pipeline)
+        result = check(pipeline)
+        if result.code is None:
+            raise HTTPException(422, [i.model_dump() for i in result.issues])
         try:
-            store.publish(pipeline_id, source)
+            store.publish(pipeline_id, result.code)
         except NotOurFile as error:
             raise HTTPException(
                 409, f"{error} bestaat al in de DAGs-map en is niet door deze app gemaakt."
             ) from error
-        return ValidationResult(issues=[], code=source)
+        return result
 
     if static_dir and static_dir.is_dir():
         app.mount("/", StaticFiles(directory=static_dir, html=True))

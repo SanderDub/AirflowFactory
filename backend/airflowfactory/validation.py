@@ -1,7 +1,5 @@
 """Semantic checks. An empty result means the pipeline can be published."""
 
-import builtins
-import keyword
 import re
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -10,20 +8,33 @@ from croniter import croniter
 from pydantic import BaseModel
 
 from .catalog import ACTIVITY_TYPES, FieldDef
-from .pysource import indent_code
-from .spec import Activity, Pipeline
+from .codegen import generate
+from .naming import task_id, task_ids
+from .pysource import indent_code, typed
+from .spec import Activity, Parameter, Pipeline
 
 SCHEDULE_PRESETS = {"@once", "@continuous", "@hourly", "@daily", "@weekly", "@monthly",
                     "@quarterly", "@yearly"}
-# Task names become module-level variables in the DAG file, so they must not
-# shadow what that file (or user code in it) relies on.
-RESERVED = {*keyword.kwlist, *dir(builtins), "dag", "datetime", "timedelta", "context"}
-
 
 class Issue(BaseModel):
     message: str
     activity_id: str | None = None
     field: str | None = None
+
+
+class CheckResult(BaseModel):
+    issues: list[Issue]
+    task_ids: dict[str, str]
+    code: str | None  # the DAG source, when there are no issues
+
+
+def check(pipeline: Pipeline) -> CheckResult:
+    issues = validate(pipeline)
+    return CheckResult(
+        issues=issues,
+        task_ids=task_ids(pipeline),
+        code=None if issues else generate(pipeline),
+    )
 
 
 def validate(pipeline: Pipeline) -> list[Issue]:
@@ -37,8 +48,9 @@ def validate(pipeline: Pipeline) -> list[Issue]:
             issues.append(Issue(message=f"Dubbele activiteit-ID '{activity.id}'."))
         ids.add(activity.id)
         issues += _check_name(activity, names)
-        names.add(activity.name)
-        issues += _check_params(activity, pipeline.id)
+        names.add(task_id(activity.name))
+        if activity.active:
+            issues += _check_params(activity, pipeline.id)
     issues += _check_graph(pipeline, ids)
     return issues
 
@@ -60,21 +72,21 @@ def _check_settings(pipeline: Pipeline) -> list[Issue]:
     except (KeyError, ValueError, OSError):
         issues.append(Issue(field="timezone",
                             message=f"Onbekende tijdzone '{pipeline.timezone}'."))
-    if any(not key.strip() for key in pipeline.parameters):
-        issues.append(Issue(field="parameters", message="Een parameter heeft geen naam."))
+    if pipeline.end_date and pipeline.end_date < pipeline.start_date:
+        issues.append(Issue(field="end_date", message="De einddatum ligt voor de startdatum."))
+    if message := _check_parameters([p.model_dump() for p in pipeline.parameters]):
+        issues.append(Issue(field="parameters", message=f"Parameters: {message}"))
     if any(not tag.strip() or len(tag) > 100 for tag in pipeline.tags):
         issues.append(Issue(field="tags", message="Tags moeten 1 tot 100 tekens lang zijn."))
     return issues
 
 
 def _check_name(activity: Activity, seen: set[str]) -> list[Issue]:
-    name = activity.name
-    if not re.fullmatch(r"[a-z][a-z0-9_]{0,99}", name):
-        message = "Gebruik kleine letters, cijfers en _ en begin met een letter."
-    elif name in RESERVED:
-        message = f"'{name}' is een gereserveerde naam."
-    elif name in seen:
-        message = f"De naam '{name}' komt vaker voor."
+    derived = task_id(activity.name)
+    if not derived:
+        message = "Geef een naam met minstens één letter of cijfer."
+    elif derived in seen:
+        message = f"De naam '{activity.name}' (taak-ID {derived}) komt vaker voor."
     else:
         return []
     return [Issue(activity_id=activity.id, field="name", message=message)]
@@ -116,11 +128,9 @@ def _check_value(field: FieldDef, value: Any) -> str | None:
     if field.kind == "number":
         ok = isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= 31_536_000
         return None if ok else f"{label}: moet een geheel getal van 0 of hoger zijn."
-    if field.kind == "keyvalue":
-        ok = isinstance(value, dict) and all(
-            isinstance(k, str) and k.strip() and isinstance(v, str) for k, v in value.items()
-        )
-        return None if ok else f"{label}: elke regel heeft een naam nodig."
+    if field.kind in ("parameters", "headers"):
+        message = _check_parameters(value)
+        return message and f"{label}: {message}"
     if not isinstance(value, str):
         return f"{label}: moet tekst zijn."
     if field.required and not value.strip():
@@ -129,6 +139,26 @@ def _check_value(field: FieldDef, value: Any) -> str | None:
         return f"{label}: '{value}' is geen geldige keuze."
     if field.kind == "pipeline" and not re.fullmatch(r"[\w.-]{1,250}", value):
         return f"{label}: '{value}' is geen geldige DAG-ID."
+    return None
+
+
+def _check_parameters(items: Any) -> str | None:
+    try:
+        parameters = [Parameter.model_validate(item) for item in items]
+    except (TypeError, ValueError):
+        return "ongeldige opbouw."
+    seen: set[str] = set()
+    for parameter in parameters:
+        name = parameter.name
+        if not name.strip():
+            return "elke regel heeft een naam nodig."
+        if name in seen:
+            return f"'{name}' komt vaker voor."
+        seen.add(name)
+        try:
+            typed(parameter.type, parameter.value)
+        except (KeyError, ValueError):
+            return f"'{parameter.value}' is geen geldige waarde voor '{name}' ({parameter.type})."
     return None
 
 

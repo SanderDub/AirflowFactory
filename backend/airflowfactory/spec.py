@@ -22,15 +22,23 @@ class Position(Model):
     y: float = 0
 
 
+class Parameter(Model):
+    name: str
+    type: Literal["string", "int", "float", "bool"] = "string"
+    value: str = ""
+
+
 class Activity(Model):
     id: str
-    name: str
+    name: str  # free text; `naming.py` derives the Airflow task_id
     type: str
+    description: str = ""
+    active: bool = True
     position: Position = Position()
     params: dict[str, Any] = {}
     retries: int = Field(default=0, ge=0, le=100)
-    retry_delay_minutes: int = Field(default=5, ge=0, le=1440)
-    timeout_minutes: int | None = Field(default=None, ge=1)
+    retry_delay_seconds: int = Field(default=30, ge=0, le=86_400)
+    timeout_seconds: int | None = Field(default=None, ge=1, le=604_800)
 
 
 class Dependency(Model):
@@ -41,14 +49,16 @@ class Dependency(Model):
 
 class Pipeline(Model):
     version: Literal[1] = 1
-    id: PipelineId
+    id: PipelineId  # becomes the dag_id and never changes
+    name: str = ""
     description: str = ""
     schedule: str | None = None
     timezone: str = "Europe/Amsterdam"
     start_date: date = date(2025, 1, 1)
+    end_date: date | None = None
     catchup: bool = False
     max_active_runs: int = Field(default=1, ge=1, le=1000)
     tags: list[str] = []
-    parameters: dict[str, str] = {}
+    parameters: list[Parameter] = []
     activities: list[Activity] = []
     dependencies: list[Dependency] = []
