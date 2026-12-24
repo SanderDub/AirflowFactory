@@ -4,7 +4,7 @@ name: Demo
 
 on:
   push:
-    branches: [main, claude/hopeful-volta-0p6a9x]
+    branches: [main]
   workflow_dispatch:
 
 concurrency:
