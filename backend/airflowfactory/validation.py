@@ -1,5 +1,6 @@
 """Semantic checks. An empty result means the pipeline can be published."""
 
+import ast
 import re
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -9,7 +10,7 @@ from pydantic import BaseModel
 
 from .catalog import ACTIVITY_TYPES, FieldDef
 from .codegen import generate
-from .naming import task_id, task_ids
+from .naming import ancestors, is_enabled, task_id, task_ids
 from .pysource import indent_code, typed
 from .spec import Activity, Parameter, Pipeline
 
@@ -41,6 +42,7 @@ def validate(pipeline: Pipeline) -> list[Issue]:
     issues = _check_settings(pipeline)
     if not pipeline.activities:
         issues.append(Issue(message="De pipeline heeft nog geen activiteiten."))
+    by_id = {a.id: a for a in pipeline.activities}
     names: set[str] = set()
     ids: set[str] = set()
     for activity in pipeline.activities:
@@ -49,8 +51,9 @@ def validate(pipeline: Pipeline) -> list[Issue]:
         ids.add(activity.id)
         issues += _check_name(activity, names)
         names.add(task_id(activity.name))
-        if activity.active:
+        if is_enabled(activity, by_id):
             issues += _check_params(activity, pipeline.id)
+    issues += _check_containers(pipeline)
     issues += _check_graph(pipeline, ids)
     return issues
 
@@ -116,6 +119,18 @@ def _check_params(activity: Activity, pipeline_id: str) -> list[Issue]:
         except (SyntaxError, ValueError) as error:
             line = getattr(error, "lineno", None)
             add(f"Python-fout{f' bij regel {line}' if line else ''}: {error.args[0]}", "code")
+    if activity.type == "if" and "{{" not in values["expression"]:
+        add("Gebruik een expressie, bijv. {{ params.dagen > 7 }}.", "expression")
+    if activity.type == "foreach":
+        if not 1 <= values["batch_count"] <= 50:
+            add("Aantal tegelijk: kies 1 tot en met 50.", "batch_count")
+        if "{{" not in values["items"]:
+            try:
+                is_list = isinstance(ast.literal_eval(values["items"].strip()), list)
+            except (SyntaxError, ValueError):
+                is_list = False
+            if not is_list:
+                add('Items: gebruik een lijst zoals ["nl", "be"] of een expressie.', "items")
     if activity.type == "pipeline" and values["pipeline"] == pipeline_id and values["wait"]:
         add("Een pipeline kan niet op zichzelf wachten.", "pipeline")
     return issues
@@ -162,13 +177,44 @@ def _check_parameters(items: Any) -> str | None:
     return None
 
 
+def _check_containers(pipeline: Pipeline) -> list[Issue]:
+    issues = []
+    by_id = {a.id: a for a in pipeline.activities}
+    filled = {a.parent.id for a in pipeline.activities if a.parent}
+    for activity in pipeline.activities:
+        def add(message: str) -> None:
+            issues.append(Issue(activity_id=activity.id, message=message))
+
+        if parent := activity.parent:
+            container = by_id.get(parent.id)
+            definition = container and ACTIVITY_TYPES.get(container.type)
+            if not definition or parent.branch not in definition.branches:
+                add("Deze activiteit zit in een onbekende container.")
+                continue
+            chain = ancestors(activity, by_id)
+            if chain is None:
+                add("Containers kunnen niet in elkaar rondverwijzen.")
+                continue
+            if activity.type == "foreach" and any(a.type == "foreach" for a in chain):
+                add("Een ForEach kan niet in een andere ForEach staan.")
+        definition = ACTIVITY_TYPES.get(activity.type)
+        if definition and definition.branches and activity.id not in filled:
+            if is_enabled(activity, by_id):
+                add("Voeg minstens één activiteit toe aan deze container.")
+    return issues
+
+
 def _check_graph(pipeline: Pipeline, ids: set[str]) -> list[Issue]:
     issues = []
     incoming: dict[str, set[str]] = {i: set() for i in ids}
     conditions: dict[str, set[str]] = {i: set() for i in ids}
+    parents = {a.id: a.parent for a in pipeline.activities}
     for dep in pipeline.dependencies:
         if dep.source not in ids or dep.target not in ids:
             issues.append(Issue(message="Een verbinding verwijst naar een onbekende activiteit."))
+            continue
+        if parents[dep.source] != parents[dep.target]:
+            issues.append(Issue(message="Een verbinding kan niet in of uit een container lopen."))
             continue
         incoming[dep.target].add(dep.source)
         conditions[dep.target].add(dep.condition)

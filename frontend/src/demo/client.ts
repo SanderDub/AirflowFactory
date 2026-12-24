@@ -1,6 +1,7 @@
 // Client for the static demo: pipelines live in localStorage and the real
 // Python generator runs in the browser (see worker.ts).
 
+import * as simulation from "./simulation";
 import type { CheckResult, Client, Pipeline } from "../api";
 
 const PREFIX = "airflowfactory:";
@@ -52,13 +53,24 @@ export const demoClient: Client = {
   get: async (id) => read(id),
   save: async (pipeline) =>
     localStorage.setItem(PREFIX + pipeline.id, JSON.stringify(pipeline)),
-  remove: async (id) => localStorage.removeItem(PREFIX + id),
+  remove: async (id) => {
+    localStorage.removeItem(PREFIX + id);
+    simulation.forget(id);
+  },
   check: (pipeline) =>
     new Promise((resolve, reject) => {
       sequence += 1;
       waiting.set(sequence, { resolve, reject });
       engine().postMessage({ id: sequence, pipeline: JSON.stringify(pipeline) });
     }),
+  config: async () => ({ can_run: true, airflow_url: null }),
+  start: async (pipeline, taskIds, options) => simulation.start(pipeline, taskIds, options),
+  runs: async () => simulation.runs(),
+  run: async (run) => simulation.run(run),
+  tasks: async (run) => simulation.tasks(run),
+  log: async (run, task) => simulation.log(run, task),
+  cancel: async (run) => simulation.cancel(run),
+  retry: async (run) => simulation.retry(run),
   publish: async () => {
     throw new Error("Publiceren kan niet in de demo.");
   },

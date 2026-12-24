@@ -1,4 +1,6 @@
 import {
+  ArrowRepeatAllFilled,
+  BranchForkFilled,
   CodePyRectangle16Filled,
   DatabaseFilled,
   type FluentIcon,
@@ -21,6 +23,8 @@ const ICONS: Record<string, FluentIcon> = {
   pipeline: PipelineFilled,
   web: GlobeFilled,
   wait: TimerFilled,
+  foreach: ArrowRepeatAllFilled,
+  if: BranchForkFilled,
 };
 
 export function ActivityIcon({ type, size = 20 }: { type?: ActivityType; size?: number }) {

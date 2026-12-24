@@ -19,6 +19,7 @@ import {
   AddRegular,
   BeakerRegular,
   ChevronDownRegular,
+  ChevronRightRegular,
   DeleteRegular,
   PipelineFilled,
   RenameRegular,
@@ -37,8 +38,24 @@ import {
   useReactFlow,
 } from "@xyflow/react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ActivityMenuItems, ActivityNodeView, EditorContext, type EditorState } from "./ActivityNode";
-import type { ActivityType, CheckResult, Condition, Pipeline, PipelineSummary, Settings } from "./api";
+import {
+  ActivityMenuItems,
+  ActivityNodeView,
+  EditorContext,
+  type EditorState,
+} from "./ActivityNode";
+import type {
+  ActivityType,
+  CheckResult,
+  Condition,
+  Config,
+  Parent,
+  Pipeline,
+  PipelineSummary,
+  RunRef,
+  Settings,
+  StartOptions,
+} from "./api";
 import { ActivityPane, PipelinePane } from "./BottomPane";
 import { CanvasControls, MAX_ZOOM, MIN_ZOOM } from "./CanvasControls";
 import { client, DEMO } from "./client";
@@ -48,6 +65,7 @@ import {
   type ActivityNode,
   autoLayout,
   CONDITION_KEYS,
+  containers,
   CONDITIONS,
   DRAG_TYPE,
   duplicate,
@@ -57,14 +75,19 @@ import {
   NODE_WIDTH,
   type Point,
   reachable,
+  sameParent,
   toActivity,
   toDependency,
   toEdge,
   toNode,
+  withDescendants,
 } from "./graph";
 
 import { CodePanel, ExpressionPanel, SchedulePanel, ValidationPanel } from "./panels";
+import { Monitor } from "./Monitor";
 import { PointMenu, Ribbon } from "./Ribbon";
+import { RunPanel } from "./RunPanel";
+import { combine, RunDetails, useRun } from "./runs";
 import { SAMPLE } from "./sample";
 import { useHistory } from "./useHistory";
 
@@ -72,7 +95,7 @@ const NODE_TYPES = { activity: ActivityNodeView };
 const EMPTY: CheckResult = { issues: [], task_ids: {}, code: null };
 
 type Panel =
-  | { kind: "validation" | "code" | "schedule" }
+  | { kind: "validation" | "code" | "schedule" | "run" }
   | { kind: "expression"; value: string; apply: (value: string) => void };
 type OpenMenu =
   | { kind: "next"; at: Point; source: string; condition: Condition }
@@ -97,6 +120,7 @@ export function Editor(props: {
   /** Not stored yet: counts as an unsaved change once something is added. */
   isNew: boolean;
   types: ActivityType[];
+  config: Config;
   pipelines: PipelineSummary[];
   onStored: () => Promise<void>;
   onOpen: (id: string) => void;
@@ -118,8 +142,16 @@ export function Editor(props: {
   const [panel, setPanel] = useState<Panel | null>(null);
   const [menu, setMenu] = useState<OpenMenu | null>(null);
   const [dialog, setDialog] = useState<OpenDialog | null>(null);
+  const [scope, setScope] = useState<Parent | null>(null); // the container being edited
+  const [monitor, setMonitor] = useState<{ pipeline: string | null } | null>(null);
+  const [runRef, setRunRef] = useState<RunRef | null>(null);
+  const [starting, setStarting] = useState(false); // waiting for Airflow to read the DAG
+  const startToken = useRef(0);
+  const { data: runData, refresh: followRun } = useRun(runRef);
   const [revision, setRevision] = useState(0); // remounts the pane after undo
-  const clipboard = useRef<{ nodes: ActivityNode[]; edges: Edge[] } | null>(null);
+  const clipboard = useRef<{ chosen: ActivityNode[]; nodes: ActivityNode[]; edges: Edge[] } | null>(
+    null,
+  );
   const canvas = useRef<HTMLDivElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const flow = useReactFlow<ActivityNode, Edge>();
@@ -190,7 +222,26 @@ export function Editor(props: {
     return () => window.removeEventListener("beforeunload", warn);
   }, [dirty]);
 
+  // Stop waiting for Airflow when this editor closes.
+  useEffect(() => () => void (startToken.current += 1), []);
+
   // --- Canvas editing ---
+
+  // An undo can remove the container that is being edited.
+  const current = scope && nodes.some((n) => n.id === scope.id) ? scope : null;
+  const visible = useMemo(
+    () => nodes.filter((n) => sameParent(n.data.parent, current)),
+    [nodes, current],
+  );
+  const visibleEdges = useMemo(() => {
+    const ids = new Set(visible.map((n) => n.id));
+    return edges.filter((e) => ids.has(e.source) && ids.has(e.target));
+  }, [edges, visible]);
+  const enter = (parent: Parent | null) => {
+    select(null);
+    setScope(parent);
+    setTimeout(() => flow.fitView({ maxZoom: 1, padding: 0.2 }), 50);
+  };
 
   const select = (id: string | null) => {
     setNodes((all) => all.map((n) => ({ ...n, selected: n.id === id })));
@@ -199,6 +250,7 @@ export function Editor(props: {
   const reveal = (id: string) => {
     const node = nodes.find((n) => n.id === id);
     if (!node) return;
+    setScope(node.data.parent);
     select(id);
     flow.setCenter(node.position.x + NODE_WIDTH / 2, node.position.y + NODE_HEIGHT / 2, {
       zoom: flow.getZoom(),
@@ -221,19 +273,22 @@ export function Editor(props: {
   const add = (type: string, at?: Point, from?: { source: string; condition: Condition }) => {
     const definition = types.find((t) => t.type === type);
     if (!definition) return;
+    const around = containers(current, nodes);
+    if (type === "foreach" && around.some((n) => n.data.type === "foreach")) {
+      notify("Een ForEach kan niet in een andere ForEach staan.", "error");
+      return;
+    }
     let position = at;
     if (!position) {
       const box = canvas.current!.getBoundingClientRect();
       const corner = flow.screenToFlowPosition({ x: box.left + 60, y: box.top + 60 });
-      const selected = nodes.find((n) => n.selected);
+      const selected = visible.find((n) => n.selected);
       position = freeSpot(
-        selected
-          ? { x: selected.position.x + NODE_WIDTH + 100, y: selected.position.y }
-          : corner,
-        nodes,
+        selected ? { x: selected.position.x + NODE_WIDTH + 100, y: selected.position.y } : corner,
+        visible,
       );
     }
-    const node = newNode(definition, position, nodes);
+    const node = newNode(definition, position, nodes, current);
     setNodes((all) => [
       ...all.map((n) => ({ ...n, selected: false })),
       { ...node, selected: true },
@@ -241,12 +296,13 @@ export function Editor(props: {
     scrollIntoView(position);
     if (from) setEdges((all) => [...all, toEdge({ ...from, target: node.id })]);
   };
-  const remove = (ids: Set<string>) => {
+  const remove = (chosen: string[]) => {
+    const ids = withDescendants(chosen, nodes);
     setNodes((all) => all.filter((n) => !ids.has(n.id)));
     setEdges((all) => all.filter((e) => !ids.has(e.source) && !ids.has(e.target)));
   };
-  const paste = (copied: ActivityNode[], links: Edge[]) => {
-    const copy = duplicate(copied, links, nodes);
+  const paste = (chosen: ActivityNode[], source: { nodes: ActivityNode[]; edges: Edge[] }) => {
+    const copy = duplicate(chosen, source, nodes, current);
     setNodes((all) => [...all.map((n) => ({ ...n, selected: false })), ...copy.nodes]);
     setEdges((all) => [...all, ...copy.edges]);
     return copy;
@@ -274,13 +330,12 @@ export function Editor(props: {
     setTimeout(() => setMenu(next)); // after the click that ends the drag, which closes menus
   };
   const align = () => {
-    setNodes((all) => autoLayout(all, edges));
+    const placed = new Map(autoLayout(visible, visibleEdges).map((n) => [n.id, n]));
+    setNodes((all) => all.map((n) => placed.get(n.id) ?? n));
     setTimeout(fit, 50);
   };
   const changeNode = (id: string, change: Partial<ActivityData>) =>
-    setNodes((all) =>
-      all.map((n) => (n.id === id ? { ...n, data: { ...n.data, ...change } } : n)),
-    );
+    setNodes((all) => all.map((n) => (n.id === id ? { ...n, data: { ...n.data, ...change } } : n)));
 
   // --- Commands ---
 
@@ -337,15 +392,59 @@ export function Editor(props: {
       leave(() => props.onImport(pipeline));
     });
   const leave = (then: () => void) => (dirty ? setDialog({ kind: "unsaved", then }) : then());
+  const runBlocked = props.config.can_run
+    ? null
+    : "Er is geen Airflow gekoppeld (stel AIRFLOWFACTORY_AIRFLOW_URL in)";
+  const openRun = () =>
+    withCode(() => {
+      const nothingToAsk = !DEMO && !dirty && !settings.schedule && !settings.parameters.length;
+      if (nothingToAsk) start({ parameters: {}, fail: [], conditions: {} });
+      else setPanel({ kind: "run" });
+    });
+  const start = (options: StartOptions) =>
+    run(async () => {
+      setPanel(null);
+      const pipeline: Pipeline = JSON.parse(snapshot);
+      const { task_ids } = await client.check(pipeline);
+      await store();
+      if (client.canPublish) {
+        await client.publish(settings.id);
+        await props.onStored();
+      }
+      startToken.current += 1;
+      const token = startToken.current;
+      setStarting(true);
+      try {
+        // New DAG files show up when Airflow scans its folder, which can take minutes.
+        const deadline = Date.now() + 10 * 60_000;
+        for (;;) {
+          const started = await client.start(pipeline, task_ids, options);
+          if (startToken.current !== token) return;
+          if (started) {
+            select(null);
+            setRunRef({ id: started.id, pipeline_id: started.pipeline_id });
+            return;
+          }
+          if (Date.now() > deadline) {
+            throw new Error("Airflow heeft de DAG na 10 minuten nog niet ingelezen.");
+          }
+          await new Promise((resolve) => setTimeout(resolve, 2000));
+          if (startToken.current !== token) return;
+        }
+      } finally {
+        if (startToken.current === token) setStarting(false);
+      }
+    });
   const loadSample = () => {
     restore(JSON.stringify({ ...settings, ...SAMPLE }));
+    setScope(null);
     setTimeout(fit, 100);
   };
 
   // --- Keyboard ---
 
   const shortcuts = (e: KeyboardEvent) => {
-    if (!(e.ctrlKey || e.metaKey) || panel || dialog) return;
+    if (!(e.ctrlKey || e.metaKey) || panel || dialog || monitor) return;
     const key = e.key.toLowerCase();
     if (key === "s") {
       e.preventDefault();
@@ -359,14 +458,16 @@ export function Editor(props: {
       if (key === "y" || e.shiftKey) history.redo();
       else history.undo();
     } else if (key === "c" && !window.getSelection()?.toString()) {
-      const copied = nodes.filter((n) => n.selected);
-      if (copied.length) clipboard.current = { nodes: copied, edges };
+      const chosen = visible.filter((n) => n.selected);
+      if (chosen.length) clipboard.current = { chosen, nodes, edges };
     } else if (key === "v" && clipboard.current) {
       // Pasting again continues from the last copy, so copies do not stack up.
-      clipboard.current = paste(clipboard.current.nodes, clipboard.current.edges);
+      const copy = paste(clipboard.current.chosen, clipboard.current);
+      clipboard.current = { ...copy, chosen: copy.nodes.filter((n) => n.selected) };
     } else if (key === "a") {
       e.preventDefault();
-      setNodes((all) => all.map((n) => ({ ...n, selected: true })));
+      const ids = new Set(visible.map((n) => n.id));
+      setNodes((all) => all.map((n) => ({ ...n, selected: ids.has(n.id) })));
     }
   };
   const shortcutsRef = useRef(shortcuts);
@@ -380,24 +481,52 @@ export function Editor(props: {
   // --- Rendering ---
 
   const typeMap = useMemo(() => new Map(types.map((t) => [t.type, t])), [types]);
+  const states = useMemo(() => {
+    const byTask = Map.groupBy(runData?.tasks ?? [], (t) => t.task_id);
+    return new Map(
+      nodes.flatMap((n) => {
+        const rows = byTask.get(result.task_ids[n.id]);
+        return rows ? [[n.id, combine(rows.map((r) => r.state))] as const] : [];
+      }),
+    );
+  }, [runData, nodes, result.task_ids]);
   const context: EditorState = {
     types: typeMap,
     issues: result.issues,
     connected: new Set(edges.map((e) => `${e.source}:${e.sourceHandle}`)),
-    remove: (id) => remove(new Set([id])),
-    copy: (id) => paste(nodes.filter((n) => n.id === id), []),
+    states,
+    contents: (parent) => nodes.filter((n) => sameParent(n.data.parent, parent)),
+    issuesInside: (id) => {
+      const inside = withDescendants([id], nodes);
+      return result.issues.filter(
+        (i) => i.activity_id && i.activity_id !== id && inside.has(i.activity_id),
+      );
+    },
+    enter,
+    remove: (id) => remove([id]),
+    copy: (id) =>
+      paste(
+        nodes.filter((n) => n.id === id),
+        { nodes, edges },
+      ),
     showCode: () => setPanel({ kind: "code" }),
     addAfter: (id, type) => {
       const source = nodes.find((n) => n.id === id)!;
       const beside = { x: source.position.x + NODE_WIDTH + 100, y: source.position.y };
-      add(type, freeSpot(beside, nodes), { source: id, condition: "success" });
+      add(type, freeSpot(beside, visible), { source: id, condition: "success" });
     },
   };
-  const selection = nodes.filter((n) => n.selected);
+  const selection = visible.filter((n) => n.selected);
   const node = selection.length === 1 ? selection[0] : undefined;
   const name = settings.name || settings.id;
   const otherPipelines = pipelines.filter((p) => p.id !== settings.id);
-  const upstream = node ? reachable(edges, node.id, "up") : new Set<string>();
+  const around = node ? containers(node.data.parent, nodes) : [];
+  const upstream = new Set(
+    [node, ...around].flatMap((n) => (n ? [...reachable(edges, n.id, "up")] : [])),
+  );
+  const loop = around.find((n) => n.data.type === "foreach");
+  const inLoop = loop ? withDescendants([loop.id], nodes) : new Set<string>();
+  const path = [...containers(current, nodes)].reverse();
   const openExpression = (value: string, apply: (value: string) => void) =>
     setPanel({ kind: "expression", value, apply });
 
@@ -444,6 +573,21 @@ export function Editor(props: {
           {dirty ? "Niet-opgeslagen wijzigingen" : stored ? "Opgeslagen" : ""}
         </span>
         <span className="spacer" />
+        {starting && (
+          <>
+            <Spinner size="tiny" label="Wachten tot Airflow de DAG inleest…" />
+            <Button
+              size="small"
+              onClick={() => {
+                startToken.current += 1;
+                setStarting(false);
+                setBusy(false);
+              }}
+            >
+              Annuleren
+            </Button>
+          </>
+        )}
         {engine === "loading" && <Spinner size="tiny" label="DAG-generator laden…" />}
         {engine === "failed" && (
           <Badge color="danger" appearance="tint">
@@ -469,7 +613,13 @@ export function Editor(props: {
         canPublish={client.canPublish}
         miniMap={miniMap}
         onSave={save}
-        onExport={() => download(`${settings.id}.json`, JSON.stringify(JSON.parse(snapshot), null, 2), "application/json")}
+        onExport={() =>
+          download(
+            `${settings.id}.json`,
+            JSON.stringify(JSON.parse(snapshot), null, 2),
+            "application/json",
+          )
+        }
         onImport={() => fileInput.current?.click()}
         onSettings={() => select(null)}
         onUndo={history.undo}
@@ -479,6 +629,10 @@ export function Editor(props: {
         onCode={() => setPanel({ kind: "code" })}
         onDownload={downloadDag}
         onPublish={publish}
+        runBlocked={runBlocked}
+        onRun={openRun}
+        onHistory={() => setMonitor({ pipeline: settings.id })}
+        onMonitor={() => setMonitor({ pipeline: null })}
         onAdd={(type) => add(type)}
         onFit={fit}
         onAlign={align}
@@ -513,11 +667,16 @@ export function Editor(props: {
           }}
         >
           <ReactFlow
-            nodes={nodes}
-            edges={edges}
+            nodes={visible}
+            edges={visibleEdges}
             nodeTypes={NODE_TYPES}
             onNodesChange={onNodesChange}
             onEdgesChange={onEdgesChange}
+            onNodesDelete={(deleted) => remove(deleted.map((n) => n.id))}
+            onNodeDoubleClick={(_, n) => {
+              const branch = typeMap.get(n.data.type)?.branches[0];
+              if (branch) enter({ id: n.id, branch: branch.key });
+            }}
             onConnect={connect}
             onConnectEnd={connectEnd}
             isValidConnection={(c) => !reachable(edges, c.target, "down").has(c.source)}
@@ -541,6 +700,37 @@ export function Editor(props: {
             <Background variant={BackgroundVariant.Dots} gap={20} color="#d1d1d1" />
             {miniMap && <MiniMap pannable zoomable position="bottom-left" />}
           </ReactFlow>
+          {current && (
+            <nav className="path" aria-label="Container">
+              <Button size="small" appearance="subtle" onClick={() => enter(null)}>
+                {name}
+              </Button>
+              {path.map((container, index) => {
+                const branch = path[index + 1]?.data.parent ?? current;
+                const label = typeMap
+                  .get(container.data.type)
+                  ?.branches.find((b) => b.key === branch.branch)?.label;
+                return (
+                  <span key={container.id}>
+                    <ChevronRightRegular />
+                    <Button
+                      size="small"
+                      appearance="subtle"
+                      aria-current={index === path.length - 1 ? "page" : undefined}
+                      onClick={() => enter(branch)}
+                    >
+                      {container.data.name}: {label}
+                    </Button>
+                  </span>
+                );
+              })}
+            </nav>
+          )}
+          {current && visible.length === 0 && (
+            <div className="welcome">
+              <p>Voeg hier de activiteiten van deze container toe.</p>
+            </div>
+          )}
           <CanvasControls nodes={nodes} onSelect={reveal} onAlign={align} onFit={fit} />
           {nodes.length === 0 && (
             <div className="welcome">
@@ -584,11 +774,38 @@ export function Editor(props: {
             key={`pipeline-${revision}`}
             settings={settings}
             issues={result.issues}
+            runKey={runRef?.id ?? ""}
+            output={
+              runRef ? (
+                <RunDetails
+                  key={runRef.id}
+                  target={runRef}
+                  airflowUrl={props.config.airflow_url}
+                  onError={(text) => notify(text, "error")}
+                  onRestart={followRun}
+                />
+              ) : (
+                <p className="hint">Kies Uitvoeren om hier het verloop van een run te volgen.</p>
+              )
+            }
             onChange={(change) => setSettings((s) => ({ ...s, ...change }))}
           />
         )}
       </main>
 
+      {monitor && (
+        <Monitor
+          pipelines={pipelines}
+          initial={pipelines.some((p) => p.id === monitor.pipeline) ? monitor.pipeline : null}
+          airflowUrl={props.config.airflow_url}
+          onClose={() => setMonitor(null)}
+          onError={(text) => notify(text, "error")}
+          onOpenPipeline={(id) => {
+            if (id === settings.id) setMonitor(null);
+            else leave(() => props.onOpen(id));
+          }}
+        />
+      )}
       {menu?.kind === "next" && (
         <PointMenu at={menu.at} onClose={() => setMenu(null)}>
           <ActivityMenuItems
@@ -662,13 +879,34 @@ export function Editor(props: {
           }}
         />
       )}
+      {panel?.kind === "run" && (
+        <RunPanel
+          parameters={settings.parameters}
+          nodes={nodes}
+          dirty={dirty || !stored}
+          scheduled={settings.schedule !== null}
+          onStart={start}
+          onClose={() => setPanel(null)}
+        />
+      )}
       {panel?.kind === "expression" && (
         <ExpressionPanel
           value={panel.value}
           parameters={settings.parameters.map((p) => p.name).filter(Boolean)}
           upstream={nodes
-            .filter((n) => n.id !== node?.id && upstream.has(n.id) && result.task_ids[n.id])
-            .map((n) => ({ name: n.data.name, taskId: result.task_ids[n.id] }))}
+            .filter(
+              (n) =>
+                n.id !== node?.id &&
+                upstream.has(n.id) &&
+                result.task_ids[n.id] &&
+                !typeMap.get(n.data.type)?.branches.length,
+            )
+            .map((n) => ({
+              name: n.data.name,
+              taskId: result.task_ids[n.id],
+              sameItem: inLoop.has(n.id),
+            }))}
+          inForEach={loop !== undefined}
           onClose={() => setPanel(null)}
           onApply={(value) => {
             panel.apply(value);

@@ -1,7 +1,7 @@
 import { FluentProvider, Spinner } from "@fluentui/react-components";
 import { ReactFlowProvider } from "@xyflow/react";
 import { useCallback, useEffect, useState } from "react";
-import type { ActivityType, Pipeline, PipelineSummary } from "./api";
+import type { ActivityType, Config, Pipeline, PipelineSummary } from "./api";
 import { client } from "./client";
 import { NameDialog } from "./dialogs";
 import { Editor } from "./Editor";
@@ -42,6 +42,7 @@ function emptyPipeline(name: string, taken: PipelineSummary[]): Pipeline {
 
 export function App() {
   const [types, setTypes] = useState<ActivityType[]>([]);
+  const [config, setConfig] = useState<Config | null>(null);
   const [pipelines, setPipelines] = useState<PipelineSummary[]>([]);
   // `opened` counts up, so that every opening starts with a fresh editor.
   const [current, setCurrent] = useState({ opened: 0, isNew: true, pipeline: null as Pipeline | null });
@@ -70,6 +71,7 @@ export function App() {
   useEffect(() => {
     attempt(async () => {
       setTypes(await client.activityTypes());
+      setConfig(await client.config());
       await start();
     });
   }, [attempt, start]);
@@ -83,12 +85,13 @@ export function App() {
           {error}
         </div>
       )}
-      {current.pipeline && types.length > 0 ? (
+      {current.pipeline && config && types.length > 0 ? (
         <ReactFlowProvider key={current.opened}>
           <Editor
             pipeline={current.pipeline}
             isNew={current.isNew}
             types={types}
+            config={config}
             pipelines={pipelines}
             onStored={async () => void (await refresh())}
             onOpen={(id) => attempt(async () => show(await client.get(id), false))}

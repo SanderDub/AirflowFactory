@@ -28,12 +28,20 @@ class Parameter(Model):
     value: str = ""
 
 
+class Parent(Model):
+    """The container an activity sits in, and which of its branches."""
+
+    id: str
+    branch: str
+
+
 class Activity(Model):
     id: str
     name: str  # free text; `naming.py` derives the Airflow task_id
     type: str
     description: str = ""
     active: bool = True
+    parent: Parent | None = None
     position: Position = Position()
     params: dict[str, Any] = {}
     retries: int = Field(default=0, ge=0, le=100)

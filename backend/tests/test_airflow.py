@@ -13,7 +13,7 @@ import pytest
 from airflowfactory.catalog import ACTIVITY_TYPES
 from airflowfactory.codegen import generate
 from airflowfactory.validation import validate
-from test_backend import act, pipe
+from test_backend import act, inside, pipe
 
 pytest.importorskip("airflow")
 
@@ -78,6 +78,8 @@ def test_every_activity_type_loads(home):
 def test_templated_flags_match_airflow():
     """The editor offers dynamic content only where Airflow renders templates."""
     for definition in ACTIVITY_TYPES.values():
+        if definition.branches:
+            continue  # containers evaluate their expressions in a helper function
         for field in definition.fields:
             # Give every field a recognisable value and see which argument it ends up in.
             sample = [INT] if field.kind in ("parameters", "headers") else "zzz"
@@ -117,3 +119,47 @@ def test_pipeline_runs(home):
                      AIRFLOW_CONN_DB=json.dumps({"conn_type": "sqlite", "host": str(database)}))
     rows = [r[0] for r in sqlite3.connect(database).execute("select name from log")]
     assert rows == ["failure", "completion"], result.stdout[-3000:] + result.stderr[-3000:]
+
+
+def test_containers_run(home):
+    """ForEach with an If inside it, a failure path, and connections around them."""
+    database = home / "containers.db"
+    log = "insert into log values ('{}')"
+
+    def sql(name, text=None):
+        return {"name": name, "type": "sql", "params": {
+            "conn_id": "db", "sql": log.format(text or name)}}
+
+    write(home, pipe(
+        act("create_table", "sql", conn_id="db", sql="create table log (name text)"),
+        act("loop", "foreach", items="{{ params.countries.split(',') }}", batch_count=1),
+        inside("shout", "loop", "body", "python", code="return item.upper()"),
+        inside("check", "loop", "body", "if", expression="{{ item == 'nl' }}"),
+        inside("yes", "check", "true") | sql("yes", "yes-{{ item }}"),
+        inside("no", "check", "false") | sql("no", "no-{{ item }}"),
+        # Must not run for nl: it sits in the branch that was not chosen.
+        inside("no_after", "check", "false") | sql("no_after", "after-{{ item }}"),
+        inside("done", "loop", "body")
+        | sql("done", "done-{{ ti.xcom_pull(task_ids='shout', map_indexes=ti.map_index) }}"),
+        act("after_loop", "sql", conn_id="db", sql=log.format("after_loop")),
+        act("only_true", "if", expression="{{ params.countries == '' }}"),
+        inside("never", "only_true", "true") | sql("never"),
+        act("after_if", "sql", conn_id="db", sql=log.format("after_if")),
+        act("broken_loop", "foreach", items="[0, 1]"),
+        inside("divide", "broken_loop", "body", "python", code="return 1 / item"),
+        act("on_error", "sql", conn_id="db", sql=log.format("on_error")),
+        act("on_success", "sql", conn_id="db", sql=log.format("on_success")),
+        deps=[("create_table", "loop", "success"), ("shout", "check", "success"),
+              ("no", "no_after", "completion"), ("check", "done", "success"),
+              ("loop", "after_loop", "success"), ("after_loop", "only_true", "success"),
+              ("only_true", "after_if", "success"), ("after_if", "broken_loop", "success"),
+              ("broken_loop", "on_error", "failure"), ("broken_loop", "on_success", "success")],
+        parameters=[{"name": "countries", "type": "string", "value": "nl,be"}],
+        id="containers",
+    ))
+    result = airflow(home, "dags", "test", "containers",
+                     AIRFLOW_CONN_DB=json.dumps({"conn_type": "sqlite", "host": str(database)}))
+    rows = sorted(r[0] for r in sqlite3.connect(database).execute("select name from log"))
+    assert rows == sorted([
+        "yes-nl", "no-be", "after-be", "done-NL", "done-BE", "after_loop", "after_if", "on_error",
+    ]), result.stdout[-3000:] + result.stderr[-3000:]
