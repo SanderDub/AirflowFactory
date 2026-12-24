@@ -1,0 +1,54 @@
+"""The pipeline spec: the single source of truth, stored as JSON.
+
+The spec is deliberately permissive so that a half-finished pipeline can be
+saved as a draft. Semantic checks live in `validation.py` and gate publishing.
+"""
+
+from datetime import date
+from typing import Annotated, Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+
+PipelineId = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_]{0,99}$")]
+Condition = Literal["success", "failure", "completion"]
+
+
+class Model(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class Position(Model):
+    x: float = 0
+    y: float = 0
+
+
+class Activity(Model):
+    id: str
+    name: str
+    type: str
+    position: Position = Position()
+    params: dict[str, Any] = {}
+    retries: int = Field(default=0, ge=0, le=100)
+    retry_delay_minutes: int = Field(default=5, ge=0, le=1440)
+    timeout_minutes: int | None = Field(default=None, ge=1)
+
+
+class Dependency(Model):
+    source: str
+    target: str
+    condition: Condition = "success"
+
+
+class Pipeline(Model):
+    version: Literal[1] = 1
+    id: PipelineId
+    description: str = ""
+    schedule: str | None = None
+    timezone: str = "Europe/Amsterdam"
+    start_date: date = date(2025, 1, 1)
+    catchup: bool = False
+    max_active_runs: int = Field(default=1, ge=1, le=1000)
+    tags: list[str] = []
+    parameters: dict[str, str] = {}
+    activities: list[Activity] = []
+    dependencies: list[Dependency] = []

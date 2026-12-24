@@ -1,0 +1,35 @@
+[project]
+name = "airflowfactory"
+version = "0.1.0"
+description = "Visual pipeline builder that generates Apache Airflow DAGs"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn>=0.30",
+    "pydantic>=2.7",
+    "croniter>=3",
+    "tzdata",
+]
+
+[project.optional-dependencies]
+dev = ["pytest", "httpx"]
+# Lets the test suite load and run the generated DAGs in a real Airflow.
+airflow = [
+    "apache-airflow>=3.0,<4",
+    "apache-airflow-providers-standard",
+    "apache-airflow-providers-common-sql",
+    "apache-airflow-providers-papermill",
+    "apache-airflow-providers-http",
+    "apache-airflow-providers-sqlite",
+    "ipykernel",
+]
+
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["airflowfactory"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
