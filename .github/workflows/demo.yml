@@ -1,14 +1,15 @@
-# Publishes the static demo. One-time setup in the repository:
+# Tests, builds and publishes the static demo. One-time setup in the repository:
 # Settings > Pages > Source: "GitHub Actions".
 name: Demo
 
 on:
   push:
     branches: [main]
+  pull_request: # tests and builds, without publishing
   workflow_dispatch:
 
 concurrency:
-  group: pages
+  group: demo-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -39,6 +40,7 @@ jobs:
 
   deploy:
     needs: build
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     permissions:
       pages: write

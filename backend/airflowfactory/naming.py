@@ -5,7 +5,7 @@ import keyword
 import re
 import unicodedata
 
-from .spec import Pipeline
+from .spec import Activity, Pipeline
 
 # Task ids double as module-level variables in the DAG file, so they must not
 # shadow what that file (or user code in it) relies on.
@@ -23,3 +23,33 @@ def task_id(name: str) -> str:
 
 def task_ids(pipeline: Pipeline) -> dict[str, str]:
     return {a.id: task_id(a.name) for a in pipeline.activities}
+
+
+def ancestors(activity: Activity, by_id: dict[str, Activity]) -> list[Activity] | None:
+    """The containers around an activity, innermost first. None if they form a loop."""
+    found: list[Activity] = []
+    while activity.parent and (container := by_id.get(activity.parent.id)):
+        if container in found:
+            return None
+        found.append(container)
+        activity = container
+    return found
+
+
+def is_enabled(activity: Activity, by_id: dict[str, Activity]) -> bool:
+    """Active itself, and not inside a deactivated container."""
+    return activity.active and all(a.active for a in ancestors(activity, by_id) or [])
+
+
+# Containers need a few extra tasks. Their ids contain a double underscore,
+# which `task_id` never produces, so they cannot clash with an activity.
+def condition_id(container: str) -> str:
+    return f"{container}__condition"
+
+
+def items_id(container: str) -> str:
+    return f"{container}__items"
+
+
+def item_id(container: str) -> str:
+    return f"{container}__item"

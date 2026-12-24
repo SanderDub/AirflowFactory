@@ -19,6 +19,10 @@ def act(name, type="bash", **params):
     return {"id": name, "name": name, "type": type, "params": params}
 
 
+def inside(name, container, branch, type="bash", **params):
+    return act(name, type, **params) | {"parent": {"id": container, "branch": branch}}
+
+
 def pipe(*activities, deps=(), **settings):
     return Pipeline(
         id=settings.pop("id", "demo"),
@@ -63,6 +67,19 @@ def test_duration():
     ]
 
 
+def test_container_loop_is_reported():
+    first = act("a", "if", expression="{{ x }}") | {"parent": {"id": "b", "branch": "true"}}
+    second = act("b", "if", expression="{{ x }}") | {"parent": {"id": "a", "branch": "true"}}
+    assert "rondverwijzen" in messages(pipe(first, second))
+
+
+def test_inactive_container_leaves_out_its_activities():
+    pipeline = pipe(act("a", "if") | {"active": False}, inside("b", "a", "true", "sql"))
+    assert validate(pipeline) == []
+    code = generate(pipeline)
+    assert "a = EmptyOperator(" in code and "SQLExecute" not in code
+
+
 def test_inactive_activity_is_empty_and_not_validated():
     broken = act("Oud script", "sql") | {"active": False, "retries": 3}
     assert validate(pipe(broken)) == []
@@ -77,7 +94,7 @@ def test_conditions_become_trigger_rules():
               ("load", "cleanup", "completion")],
     ))
     assert code.count("trigger_rule") == 2
-    assert "trigger_rule='all_failed'" in code and "trigger_rule='all_done'" in code
+    assert "trigger_rule='all_failed'" in code and "trigger_rule='none_skipped'" in code
     assert "load >> alert" in code
 
 
@@ -106,6 +123,15 @@ def test_dbt_arguments_are_quoted():
     (pipe(act("a"), end_date="2020-01-01"), "einddatum"),
     (pipe(act("a"), parameters=[{"name": "n", "type": "int", "value": "x"}]), "geen geldige waarde"),
     (pipe(act("a"), parameters=[{"name": "n", "type": "float", "value": "nan"}]), "geen geldige"),
+    (pipe(act("a", "if", expression="{{ 1 > 0 }}")), "minstens één activiteit"),
+    (pipe(act("a", "if", expression="true"), inside("b", "a", "true")), "Gebruik een expressie"),
+    (pipe(act("a", "foreach", items="nl"), inside("b", "a", "body")), "gebruik een lijst"),
+    (pipe(act("a", "foreach", items="[1]"), inside("b", "a", "true")), "onbekende container"),
+    (pipe(act("a", "foreach", items="[1]"), inside("b", "a", "body"),
+          act("c"), deps=[("c", "b", "success")]), "in of uit een container"),
+    (pipe(act("a", "foreach", items="[1]"),
+          inside("b", "a", "body", "foreach", items="[1]"), inside("c", "b", "body")),
+     "niet in een andere ForEach"),
     (pipe(act("a", "bash", command="x", oops=1)), "Onbekende instelling"),
     (pipe(act("a", "pipeline", pipeline="demo")), "zichzelf"),
     (pipe(act("a"), schedule="elke dag"), "geen geldig schema"),

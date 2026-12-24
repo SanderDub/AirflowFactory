@@ -57,6 +57,22 @@ cd frontend && npm ci && npm run dev
 | `AIRFLOWFACTORY_PIPELINES_DIR` | `data/pipelines` | JSON-specs |
 | `AIRFLOWFACTORY_DAGS_DIR` | `data/dags` | De DAGs-map die Airflow leest |
 | `AIRFLOWFACTORY_STATIC_DIR` | `frontend/dist` | Gebouwde frontend |
+| `AIRFLOWFACTORY_AIRFLOW_URL` | – | Airflow, voor Uitvoeren en Monitoren; leeg = die knoppen staan uit |
+| `AIRFLOWFACTORY_AIRFLOW_USERNAME` / `_PASSWORD` | – | Airflow-account voor de REST API |
+| `AIRFLOWFACTORY_AIRFLOW_PUBLIC_URL` | gelijk aan de URL | Adres van Airflow voor links in de browser |
+
+## Uitvoeren en monitoren
+
+Uitvoeren slaat op, publiceert, wacht tot Airflow precies deze versie van de DAG
+heeft ingelezen en start dan een run. Het tabblad Uitvoer en de blokjes tonen de
+voortgang; Monitoren toont alle runs, met logboek, annuleren en opnieuw vanaf de
+mislukte activiteit. Hoe snel Airflow een nieuwe DAG ziet, bepaalt
+`[dag_processor] refresh_interval` (standaard 5 minuten, in `compose.yaml` 10
+seconden). Uitvoeren haalt de DAG van pauze, dus een ingestelde planning wordt
+dan ook actief.
+
+De demo heeft geen Airflow en **simuleert** runs met dezelfde regels voor
+volgorde en voorwaarden.
 
 ## Begrippen
 
@@ -68,20 +84,22 @@ cd frontend && npm ci && npm run dev
 | Trigger | Planning | `schedule` |
 | Dynamic content | Dynamische inhoud | Jinja-template |
 | Deactivated | Gedeactiveerd | `EmptyOperator` |
-| Upon success / failure / completion | Groen vinkje / rood kruis / blauwe pijl | `all_success` / `all_failed` / `all_done` |
+| Upon success / failure / completion | Groen vinkje / rood kruis / blauwe pijl | `all_success` / `all_failed` / `none_skipped` |
+| ForEach | ForEach, met `{{ item }}` | Mapped task group |
+| If Condition | If-voorwaarde | `BranchPythonOperator` in combinatie met een samenvoegtaak |
 
 Airflow kent één trigger rule per taak. Alle verbindingen naar dezelfde
 activiteit moeten daarom dezelfde voorwaarde hebben; de editor controleert dat.
 
 Activiteiten: notebook (Papermill), SQL, dbt, Python, shell, pipeline uitvoeren,
-HTTP en wachten. **Een type toevoegen** doe je met één `ActivityType` in
+HTTP, wachten, ForEach en If. **Een type toevoegen** doe je met één `ActivityType` in
 `backend/airflowfactory/catalog.py`; palet, formulier, validatie en
 codegeneratie volgen daaruit.
 
 ## Beveiliging
 
 De app heeft nog **geen login**. Wie erbij kan, kan code laten uitvoeren op de
-Airflow-workers. Zet hem alleen achter een proxy met SSO (bijv. Keycloak met
+Airflow-workers en runs starten met het gekoppelde Airflow-account. Zet hem alleen achter een proxy met SSO (bijv. Keycloak met
 oauth2-proxy). Wachtwoorden horen in Airflow-connecties, niet in een pipeline:
 specs en DAGs zijn leesbare tekst.
 
@@ -100,8 +118,9 @@ Airflow wordt dat deel overgeslagen.
 - De voorwaarde "Upon skip": Airflow markeert taken na een fout als
   `upstream_failed` in plaats van overgeslagen, dus dat zou anders werken
 - Getypeerde dynamische inhoud: een parameter met `{{ ... }}` komt als tekst aan
-- Containers zoals ForEach (Airflow: dynamic task mapping), If en Until
-- Runs starten en volgen vanuit de editor (via de Airflow REST API)
+- Until, Switch en variabelen
+- Een ForEach begrenst het aantal tegelijk per activiteit, niet per hele iteratie;
+  "sequentieel" is daardoor minder strikt dan in Data Factory
 - Login en rollen, publiceren via een Git-pull-request
 - Bescherming tegen twee mensen die tegelijk dezelfde pipeline bewerken: de
   laatste opslag wint

@@ -47,8 +47,10 @@ class ActivityType:
     color: str
     description: str
     provider: str
-    render: Callable[[str, dict[str, Any]], Rendered]
+    render: Callable[[str, dict[str, Any]], Rendered] | None  # None for containers
     fields: list[FieldDef] = field(default_factory=list)
+    # Containers hold other activities; `codegen.py` knows how to build them.
+    branches: dict[str, str] = field(default_factory=dict)
 
     def values(self, params: dict[str, Any]) -> dict[str, Any]:
         return {f.name: params.get(f.name, f.default) for f in self.fields}
@@ -63,6 +65,7 @@ class ActivityType:
             "description": self.description,
             "provider": self.provider,
             "fields": [f.model_dump() for f in self.fields],
+            "branches": [{"key": k, "label": v} for k, v in self.branches.items()],
         }
 
 
@@ -243,6 +246,31 @@ ACTIVITY_TYPES: dict[str, ActivityType] = {
             STANDARD, _wait,
             [FieldDef(name="seconds", label="Seconden", kind="number", required=True,
                       default=60)],
+        ),
+        ActivityType(
+            "foreach", "ForEach", "Iteratie en voorwaarden", "foreach", "#ca5010",
+            "Voert activiteiten uit voor elk item in een lijst.",
+            STANDARD, None,
+            [
+                FieldDef(name="items", label="Items", required=True, templated=True,
+                         help='Een lijst zoals ["nl", "be"], of een expressie die een lijst '
+                              "oplevert, zoals {{ params.landen }}"),
+                FieldDef(name="sequential", label="Sequentieel", kind="boolean", default=False,
+                         help="Voert elke activiteit voor één item tegelijk uit"),
+                FieldDef(name="batch_count", label="Aantal tegelijk", kind="number", default=20,
+                         help="Airflow begrenst per activiteit, niet per hele iteratie"),
+            ],
+            {"body": "Activiteiten"},
+        ),
+        ActivityType(
+            "if", "If-voorwaarde", "Iteratie en voorwaarden", "if", "#8764b8",
+            "Kiest op basis van een voorwaarde welke activiteiten worden uitgevoerd.",
+            STANDARD, None,
+            [
+                FieldDef(name="expression", label="Expressie", required=True, templated=True,
+                         help="Moet waar of onwaar opleveren, bijv. {{ params.dagen > 7 }}"),
+            ],
+            {"true": "Waar", "false": "Onwaar"},
         ),
     ]
 }

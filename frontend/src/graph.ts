@@ -1,7 +1,7 @@
 // Conversion between the pipeline spec and what React Flow draws, plus graph helpers.
 
 import { type Edge, MarkerType, type Node } from "@xyflow/react";
-import type { Activity, ActivityType, Condition, Dependency } from "./api";
+import type { Activity, ActivityType, Condition, Dependency, Parent } from "./api";
 
 export type ActivityData = Omit<Activity, "id" | "position"> & Record<string, unknown>;
 export type ActivityNode = Node<ActivityData, "activity">;
@@ -57,13 +57,19 @@ function freeName(base: string, nodes: ActivityNode[]): string {
   return `${base}${number}`;
 }
 
-export function newNode(type: ActivityType, position: Point, nodes: ActivityNode[]): ActivityNode {
+export function newNode(
+  type: ActivityType,
+  position: Point,
+  nodes: ActivityNode[],
+  parent: Parent | null,
+): ActivityNode {
   return toNode({
     id: newId(),
     name: freeName(type.label, nodes),
     type: type.type,
     description: "",
     active: true,
+    parent,
     position,
     params: Object.fromEntries(type.fields.map((f) => [f.name, f.default])),
     retries: 0,
@@ -72,22 +78,57 @@ export function newNode(type: ActivityType, position: Point, nodes: ActivityNode
   });
 }
 
-/** Copies nodes and the connections between them. */
+export const sameParent = (a: Parent | null, b: Parent | null) =>
+  a?.id === b?.id && a?.branch === b?.branch;
+
+/** The given activities plus everything inside them. */
+export function withDescendants(ids: Iterable<string>, nodes: ActivityNode[]): Set<string> {
+  const found = new Set(ids);
+  let size: number;
+  do {
+    size = found.size;
+    for (const n of nodes) if (n.data.parent && found.has(n.data.parent.id)) found.add(n.id);
+  } while (found.size > size);
+  return found;
+}
+
+/** The containers around an activity or scope, innermost first. */
+export function containers(parent: Parent | null, nodes: ActivityNode[]): ActivityNode[] {
+  const found: ActivityNode[] = [];
+  let current = parent;
+  while (current) {
+    const container = nodes.find((n) => n.id === current!.id);
+    if (!container || found.includes(container)) break;
+    found.push(container);
+    current = container.data.parent;
+  }
+  return found;
+}
+
+/** Copies nodes, with their contents and the connections between them, into a scope. */
 export function duplicate(
-  copied: ActivityNode[],
-  edges: Edge[],
+  chosen: ActivityNode[],
+  source: { nodes: ActivityNode[]; edges: Edge[] },
   existing: ActivityNode[],
+  parent: Parent | null,
 ): { nodes: ActivityNode[]; edges: Edge[] } {
+  const { edges } = source;
+  const included = withDescendants(chosen.map((n) => n.id), source.nodes);
+  const top = new Set(chosen.map((n) => n.id));
+  const copied = source.nodes.filter((n) => included.has(n.id));
   const ids = new Map(copied.map((n) => [n.id, newId()]));
   const all = [...existing];
   const nodes = copied.map((n) => {
     const node: ActivityNode = {
       id: ids.get(n.id)!,
       type: "activity",
-      selected: true,
-      position: { x: n.position.x + 40, y: n.position.y + 40 },
+      selected: top.has(n.id),
+      position: top.has(n.id) ? { x: n.position.x + 40, y: n.position.y + 40 } : n.position,
       data: {
         ...structuredClone(n.data),
+        parent: top.has(n.id)
+          ? parent
+          : { id: ids.get(n.data.parent!.id)!, branch: n.data.parent!.branch },
         name: freeName(`${n.data.name.replace(/_kopie\d*$/, "")}_kopie`, all),
       },
     };
@@ -103,6 +144,8 @@ export function duplicate(
   };
 }
 
+const heightOf = (n: ActivityNode) => n.measured?.height ?? NODE_HEIGHT;
+
 /** Moves a point down until a new activity fits there. */
 export function freeSpot(start: Point, nodes: ActivityNode[]): Point {
   const spot = { ...start };
@@ -110,7 +153,8 @@ export function freeSpot(start: Point, nodes: ActivityNode[]): Point {
     nodes.some(
       (n) =>
         Math.abs(n.position.x - spot.x) < NODE_WIDTH + 20 &&
-        Math.abs(n.position.y - spot.y) < NODE_HEIGHT + 10,
+        spot.y < n.position.y + heightOf(n) + 10 &&
+        spot.y + NODE_HEIGHT + 10 > n.position.y,
     );
   while (overlaps()) spot.y += 30;
   return spot;
@@ -152,14 +196,16 @@ export function autoLayout(nodes: ActivityNode[], edges: Edge[]): ActivityNode[]
       .map((n) => {
         const above = edges.filter((e) => e.target === n.id).map((e) => position.get(e.source)?.y ?? 0);
         const y = above.length ? above.reduce((a, b) => a + b, 0) / above.length : n.position.y;
-        return { id: n.id, y, current: n.position.y };
+        return { id: n.id, y, current: n.position.y, height: heightOf(n) };
       })
       .sort((a, b) => a.y - b.y || a.current - b.current);
-    const pitch = NODE_HEIGHT + 40;
-    const top = column === 0 ? 0 : (rows[0].y + rows[rows.length - 1].y) / 2 - ((rows.length - 1) * pitch) / 2;
-    rows.forEach((row, index) => {
-      position.set(row.id, { x: column * (NODE_WIDTH + 100), y: top + index * pitch });
-    });
+    // Center the column on the average row of its predecessors.
+    const span = rows.slice(0, -1).reduce((sum, row) => sum + row.height + 40, 0);
+    let y = column === 0 ? 0 : (rows[0].y + rows[rows.length - 1].y) / 2 - span / 2;
+    for (const row of rows) {
+      position.set(row.id, { x: column * (NODE_WIDTH + 100), y });
+      y += row.height + 40;
+    }
   }
   return nodes.map((n) => ({ ...n, position: position.get(n.id)! }));
 }

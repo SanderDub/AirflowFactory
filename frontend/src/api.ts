@@ -9,12 +9,19 @@ export interface Parameter {
   value: string;
 }
 
+/** The container an activity sits in, and which of its branches. */
+export interface Parent {
+  id: string;
+  branch: string;
+}
+
 export interface Activity {
   id: string;
   name: string;
   type: string;
   description: string;
   active: boolean;
+  parent: Parent | null;
   position: { x: number; y: number };
   params: Record<string, ParamValue>;
   retries: number;
@@ -70,6 +77,51 @@ export interface ActivityType {
   description: string;
   provider: string;
   fields: FieldDef[];
+  /** Only containers, such as ForEach, have branches. */
+  branches: { key: string; label: string }[];
+}
+
+export type TaskState =
+  | "waiting"
+  | "queued"
+  | "running"
+  | "retrying"
+  | "success"
+  | "failed"
+  | "skipped";
+
+export interface Run {
+  id: string;
+  pipeline_id: string;
+  state: "queued" | "running" | "success" | "failed";
+  trigger: "manual" | "scheduled";
+  start: string | null;
+  end: string | null;
+  parameters: Record<string, unknown>;
+}
+
+export interface TaskRun {
+  task_id: string;
+  name: string;
+  /** The ForEach iteration, or -1. */
+  index: number;
+  state: TaskState;
+  start: string | null;
+  end: string | null;
+  log_task_id: string;
+  attempt: number;
+}
+
+export interface StartOptions {
+  parameters: Record<string, string | number | boolean>;
+  /** Demo only: which activities fail, and what each If chooses, by activity id. */
+  fail: string[];
+  conditions: Record<string, boolean>;
+}
+
+export interface Config {
+  can_run: boolean;
+  airflow_url: string | null;
 }
 
 export interface Issue {
@@ -90,6 +142,8 @@ export interface PipelineSummary {
   published: boolean;
 }
 
+export type RunRef = Pick<Run, "id" | "pipeline_id">;
+
 export interface Client {
   /** Can pipelines be published to a DAGs folder? Not in the static demo. */
   canPublish: boolean;
@@ -100,6 +154,16 @@ export interface Client {
   remove(id: string): Promise<void>;
   check(pipeline: Pipeline): Promise<CheckResult>;
   publish(id: string): Promise<void>;
+  config(): Promise<Config>;
+  /** Null while Airflow has not read the published DAG yet; call again. */
+  start(pipeline: Pipeline, taskIds: Record<string, string>, options: StartOptions): Promise<Run | null>;
+  runs(): Promise<Run[]>;
+  run(run: RunRef): Promise<Run>;
+  tasks(run: RunRef): Promise<TaskRun[]>;
+  log(run: RunRef, task: TaskRun): Promise<string>;
+  cancel(run: RunRef): Promise<void>;
+  /** Runs the failed activities again, and everything after them. */
+  retry(run: RunRef): Promise<void>;
 }
 
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
@@ -116,8 +180,12 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
       : (detail ?? `Serverfout (${response.status})`);
     throw new Error(message);
   }
-  return response.status === 204 ? (undefined as T) : response.json();
+  if (response.status === 204) return undefined as T;
+  const isJson = response.headers.get("Content-Type")?.includes("json");
+  return (isJson ? response.json() : response.text()) as Promise<T>;
 }
+
+const runPath = (run: RunRef) => `/pipelines/${run.pipeline_id}/runs/${encodeURIComponent(run.id)}`;
 
 export const serverClient: Client = {
   canPublish: true,
@@ -128,4 +196,20 @@ export const serverClient: Client = {
   remove: (id) => request("DELETE", `/pipelines/${id}`),
   check: (p) => request("POST", "/validate", p),
   publish: async (id) => void (await request("POST", `/pipelines/${id}/publish`)),
+  config: () => request("GET", "/config"),
+  start: async (pipeline, _taskIds, { parameters }) =>
+    (await request<{ run: Run | null }>("POST", `/pipelines/${pipeline.id}/runs`, { parameters })).run,
+  runs: () => request("GET", "/runs"),
+  run: (run) => request("GET", runPath(run)),
+  tasks: (run) => request("GET", `${runPath(run)}/tasks`),
+  log: (run, task) => {
+    const query = new URLSearchParams({
+      task_id: task.log_task_id,
+      index: String(task.index),
+      attempt: String(task.attempt),
+    });
+    return request("GET", `${runPath(run)}/log?${query}`);
+  },
+  cancel: (run) => request("POST", `${runPath(run)}/cancel`),
+  retry: (run) => request("POST", `${runPath(run)}/retry`),
 };

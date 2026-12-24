@@ -20,8 +20,11 @@ import {
   CheckmarkRegular,
   CloudArrowUpRegular,
   CodeRegular,
+  DesktopPulseRegular,
   FlowchartRegular,
+  HistoryRegular,
   MapRegular,
+  PlayRegular,
   SaveRegular,
   SettingsRegular,
   ZoomFitRegular,
@@ -49,6 +52,11 @@ export interface RibbonProps {
   onCode(): void;
   onDownload(): void;
   onPublish(): void;
+  /** Why running is impossible, if it is. */
+  runBlocked: string | null;
+  onRun(): void;
+  onHistory(): void;
+  onMonitor(): void;
   onAdd(type: string): void;
   onFit(): void;
   onAlign(): void;
@@ -96,6 +104,31 @@ export function Ribbon(props: RibbonProps) {
       </Button>
     </Tooltip>
   ));
+  const run = (
+    <Tooltip
+      content={props.runBlocked ?? "Voert de pipeline nu uit"}
+      relationship="description"
+    >
+      <Button
+        appearance="subtle"
+        icon={<PlayRegular color="#107c10" />}
+        disabledFocusable={props.busy || props.runBlocked !== null}
+        onClick={props.onRun}
+      >
+        Uitvoeren
+      </Button>
+    </Tooltip>
+  );
+  const monitor = (
+    <Button
+      appearance="subtle"
+      icon={<DesktopPulseRegular />}
+      disabled={props.runBlocked !== null}
+      onClick={props.onMonitor}
+    >
+      Monitoren
+    </Button>
+  );
   return (
     <header className="ribbon">
       <TabList
@@ -105,6 +138,7 @@ export function Ribbon(props: RibbonProps) {
       >
         <Tab value="home">Start</Tab>
         <Tab value="activities">Activiteiten</Tab>
+        <Tab value="run">Uitvoeren</Tab>
         <Tab value="view">Weergave</Tab>
       </TabList>
       <div className="ribbon-bar" role="toolbar" aria-label="Lint">
@@ -152,9 +186,12 @@ export function Ribbon(props: RibbonProps) {
             >
               Valideren
             </Button>
+            {run}
             <Button appearance="subtle" icon={<CalendarLtrRegular />} onClick={props.onSchedule}>
               Planning
             </Button>
+            {monitor}
+            <Divider vertical />
             <Button appearance="subtle" icon={<CodeRegular />} onClick={props.onCode}>
               DAG-code
             </Button>
@@ -193,6 +230,23 @@ export function Ribbon(props: RibbonProps) {
           </>
         )}
         {tab === "activities" && activities}
+        {tab === "run" && (
+          <>
+            {run}
+            <Button appearance="subtle" icon={<CalendarLtrRegular />} onClick={props.onSchedule}>
+              Planning
+            </Button>
+            <Button
+              appearance="subtle"
+              icon={<HistoryRegular />}
+              disabled={props.runBlocked !== null}
+              onClick={props.onHistory}
+            >
+              Uitvoeringsgeschiedenis
+            </Button>
+            {monitor}
+          </>
+        )}
         {tab === "view" && (
           <>
             <Button appearance="subtle" icon={<ZoomFitRegular />} onClick={props.onFit}>

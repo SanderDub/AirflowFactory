@@ -9,8 +9,13 @@ import {
   Textarea,
   Tooltip,
 } from "@fluentui/react-components";
-import { ChevronDownRegular, ChevronRightRegular, ChevronUpRegular } from "@fluentui/react-icons";
-import { type ReactNode, useContext, useState } from "react";
+import {
+  ChevronDownRegular,
+  ChevronRightRegular,
+  ChevronUpRegular,
+  EditRegular,
+} from "@fluentui/react-icons";
+import { type ReactNode, useContext, useEffect, useState } from "react";
 import type { Issue, Settings } from "./api";
 import { EditorContext } from "./ActivityNode";
 import { DurationInput, FieldInput, IntegerInput, ParameterTable, Row } from "./fields";
@@ -22,11 +27,20 @@ export type OpenExpression = (value: string, apply: (value: string) => void) => 
 
 /** Resizable, collapsible pane with tabs, below the canvas. */
 function Pane(props: {
+  /** Opens this tab when it changes, for instance to show a new run. */
+  show?: { tab: string; key: string };
   tabs: { id: string; label: string; errors: number; content: ReactNode }[];
 }) {
   const [height, setHeight] = useState(() => Math.round(window.innerHeight * 0.4));
   const [collapsed, setCollapsed] = useState(() => window.innerWidth < 700);
   const [tab, setTab] = useState(props.tabs[0].id);
+  const showKey = props.show?.key;
+  const showTab = props.show?.tab;
+  useEffect(() => {
+    if (!showKey || !showTab) return;
+    setTab(showTab);
+    setCollapsed(false);
+  }, [showKey, showTab]);
   const current = props.tabs.find((t) => t.id === tab) ?? props.tabs[0];
   const resize = (value: number) => {
     setCollapsed(false);
@@ -93,9 +107,10 @@ export function ActivityPane(props: {
 }) {
   const { node, onChange } = props;
   const { data } = node;
-  const { types } = useContext(EditorContext);
+  const { types, contents, enter } = useContext(EditorContext);
   const [advanced, setAdvanced] = useState(false);
   const definition = types.get(data.type);
+  const isContainer = Boolean(definition?.branches.length);
   const own = props.issues.filter((i) => i.activity_id === node.id);
   const error = (field: string) => own.find((i) => i.field === field)?.message;
   const inGeneral = (i: Issue) => !i.field || GENERAL_FIELDS.has(i.field);
@@ -140,39 +155,46 @@ export function ActivityPane(props: {
           <Radio value="off" label="Gedeactiveerd" />
         </RadioGroup>
       </Row>
-      <Row label="Time-out" info="Maximale looptijd als d.uu:mm:ss. Leeg is geen limiet.">
-        <DurationInput
-          value={data.timeout_seconds}
-          onChange={(timeout_seconds) => onChange({ timeout_seconds })}
-        />
-      </Row>
-      <Row label="Nieuwe pogingen inschakelen" info="Probeer het opnieuw als de activiteit mislukt.">
-        <Checkbox
-          aria-label="Nieuwe pogingen inschakelen"
-          checked={data.retries > 0}
-          onChange={(_, d) => onChange({ retries: d.checked === true ? 1 : 0 })}
-        />
-      </Row>
-      {data.retries > 0 && (
+      {!isContainer && (
         <>
-          <Row label="Aantal pogingen">
-            <IntegerInput
-              label="Aantal pogingen"
-              min={1}
-              max={100}
-              value={data.retries}
-              onChange={(retries) => onChange({ retries })}
+          <Row label="Time-out" info="Maximale looptijd als d.uu:mm:ss. Leeg is geen limiet.">
+            <DurationInput
+              value={data.timeout_seconds}
+              onChange={(timeout_seconds) => onChange({ timeout_seconds })}
             />
           </Row>
-          <Row label="Interval (sec)" info="Wachttijd tussen twee pogingen.">
-            <IntegerInput
-              label="Interval (sec)"
-              min={0}
-              max={86400}
-              value={data.retry_delay_seconds}
-              onChange={(retry_delay_seconds) => onChange({ retry_delay_seconds })}
+          <Row
+            label="Nieuwe pogingen inschakelen"
+            info="Probeer het opnieuw als de activiteit mislukt."
+          >
+            <Checkbox
+              aria-label="Nieuwe pogingen inschakelen"
+              checked={data.retries > 0}
+              onChange={(_, d) => onChange({ retries: d.checked === true ? 1 : 0 })}
             />
           </Row>
+          {data.retries > 0 && (
+            <>
+              <Row label="Aantal pogingen">
+                <IntegerInput
+                  label="Aantal pogingen"
+                  min={1}
+                  max={100}
+                  value={data.retries}
+                  onChange={(retries) => onChange({ retries })}
+                />
+              </Row>
+              <Row label="Interval (sec)" info="Wachttijd tussen twee pogingen.">
+                <IntegerInput
+                  label="Interval (sec)"
+                  min={0}
+                  max={86400}
+                  value={data.retry_delay_seconds}
+                  onChange={(retry_delay_seconds) => onChange({ retry_delay_seconds })}
+                />
+              </Row>
+            </>
+          )}
         </>
       )}
     </>
@@ -215,22 +237,44 @@ export function ActivityPane(props: {
     </>
   );
 
+  const branches = definition?.branches.map(({ key, label }) => {
+    const inside = contents({ id: node.id, branch: key });
+    return (
+      <Row key={key} label={label}>
+        <Button icon={<EditRegular />} onClick={() => enter({ id: node.id, branch: key })}>
+          {inside.length === 1 ? "1 activiteit" : `${inside.length} activiteiten`} bewerken
+        </Button>
+      </Row>
+    );
+  });
+
   return (
     <Pane
       tabs={[
-        { id: "general", label: "Algemeen", errors: own.filter(inGeneral).length, content: general },
+        {
+          id: "general",
+          label: "Algemeen",
+          errors: own.filter(inGeneral).length,
+          content: general,
+        },
         {
           id: "settings",
           label: "Instellingen",
           errors: own.filter((i) => !inGeneral(i)).length,
           content: settings,
         },
+        ...(isContainer
+          ? [{ id: "activities", label: "Activiteiten", errors: 0, content: branches }]
+          : []),
       ]}
     />
   );
 }
 
 export function PipelinePane(props: {
+  /** The run to show in the output tab. */
+  output: ReactNode;
+  runKey: string;
   settings: Settings;
   issues: Issue[];
   onChange: (change: Partial<Settings>) => void;
@@ -238,9 +282,11 @@ export function PipelinePane(props: {
   const { settings, onChange } = props;
   const own = props.issues.filter((i) => !i.activity_id);
   const error = (field: string) => own.find((i) => i.field === field)?.message;
-  const count = (...fields: string[]) => own.filter((i) => i.field && fields.includes(i.field)).length;
+  const count = (...fields: string[]) =>
+    own.filter((i) => i.field && fields.includes(i.field)).length;
   return (
     <Pane
+      show={{ tab: "output", key: props.runKey }}
       tabs={[
         {
           id: "parameters",
@@ -249,8 +295,8 @@ export function PipelinePane(props: {
           content: (
             <>
               <p className="hint">
-                Waarden die je per run kunt aanpassen. Gebruik ze in activiteiten via
-                "Dynamische inhoud toevoegen".
+                Waarden die je per run kunt aanpassen. Gebruik ze in activiteiten via "Dynamische
+                inhoud toevoegen".
               </p>
               <ParameterTable
                 label="Parameters"
@@ -268,7 +314,10 @@ export function PipelinePane(props: {
           errors: count("tags", "max_active_runs"),
           content: (
             <>
-              <Row label="DAG-ID" info="De vaste naam in Airflow. Hernoemen wijzigt alleen de weergavenaam.">
+              <Row
+                label="DAG-ID"
+                info="De vaste naam in Airflow. Hernoemen wijzigt alleen de weergavenaam."
+              >
                 <Input aria-label="DAG-ID" readOnly value={settings.id} />
               </Row>
               <Row label="Beschrijving">
@@ -279,8 +328,11 @@ export function PipelinePane(props: {
                   onChange={(_, d) => onChange({ description: d.value })}
                 />
               </Row>
-              <Row label="Gelijktijdigheid" info="Hoeveel runs er tegelijk mogen lopen."
-                error={error("max_active_runs")}>
+              <Row
+                label="Gelijktijdigheid"
+                info="Hoeveel runs er tegelijk mogen lopen."
+                error={error("max_active_runs")}
+              >
                 <IntegerInput
                   label="Gelijktijdigheid"
                   min={1}
@@ -303,6 +355,7 @@ export function PipelinePane(props: {
             </>
           ),
         },
+        { id: "output", label: "Uitvoer", errors: 0, content: props.output },
       ]}
     />
   );

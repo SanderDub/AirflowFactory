@@ -155,7 +155,9 @@ export function CodePanel(props: {
 export function ExpressionPanel(props: {
   value: string;
   parameters: string[];
-  upstream: { name: string; taskId: string }[];
+  /** `sameItem`: runs in the same ForEach, so use the output for the current item. */
+  upstream: { name: string; taskId: string; sameItem: boolean }[];
+  inForEach: boolean;
   onApply: (value: string) => void;
   onClose: () => void;
 }) {
@@ -176,6 +178,9 @@ export function ExpressionPanel(props: {
     });
   };
   const groups: { title: string; empty?: string; items: [string, string][] }[] = [
+    ...(props.inForEach
+      ? [{ title: "ForEach", items: [["Huidig item", "item"]] as [string, string][] }]
+      : []),
     {
       title: "Parameters",
       empty: "Deze pipeline heeft nog geen parameters.",
@@ -187,7 +192,7 @@ export function ExpressionPanel(props: {
     {
       title: "Uitvoer van eerdere activiteiten",
       empty: "Verbind eerst een voorgaande activiteit.",
-      items: props.upstream.map((u) => [u.name, `ti.xcom_pull(task_ids='${u.taskId}')`]),
+      items: props.upstream.map((u) => [u.name, `ti.xcom_pull(task_ids='${u.taskId}'${u.sameItem ? ", map_indexes=ti.map_index" : ""})`]),
     },
     {
       title: "Systeemvariabelen",
