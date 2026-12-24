@@ -1,17 +1,25 @@
 // Mirrors backend/airflowfactory/spec.py and catalog.py.
 
 export type Condition = "success" | "failure" | "completion";
-export type ParamValue = string | number | boolean | Record<string, string>;
+export type ParamValue = string | number | boolean | Parameter[];
+
+export interface Parameter {
+  name: string;
+  type: "string" | "int" | "float" | "bool";
+  value: string;
+}
 
 export interface Activity {
   id: string;
   name: string;
   type: string;
+  description: string;
+  active: boolean;
   position: { x: number; y: number };
   params: Record<string, ParamValue>;
   retries: number;
-  retry_delay_minutes: number;
-  timeout_minutes: number | null;
+  retry_delay_seconds: number;
+  timeout_seconds: number | null;
 }
 
 export interface Dependency {
@@ -23,14 +31,16 @@ export interface Dependency {
 export interface Settings {
   version: 1;
   id: string;
+  name: string;
   description: string;
   schedule: string | null;
   timezone: string;
   start_date: string;
+  end_date: string | null;
   catchup: boolean;
   max_active_runs: number;
   tags: string[];
-  parameters: Record<string, string>;
+  parameters: Parameter[];
 }
 
 export interface Pipeline extends Settings {
@@ -41,12 +51,14 @@ export interface Pipeline extends Settings {
 export interface FieldDef {
   name: string;
   label: string;
-  kind: "text" | "code" | "boolean" | "number" | "keyvalue" | "select" | "pipeline";
+  kind: "text" | "code" | "boolean" | "number" | "parameters" | "headers" | "select" | "pipeline";
   required: boolean;
   default: ParamValue;
   help: string;
   language: "sql" | "python" | "text";
   options: string[];
+  templated: boolean;
+  advanced: boolean;
 }
 
 export interface ActivityType {
@@ -66,14 +78,28 @@ export interface Issue {
   field: string | null;
 }
 
-export interface ValidationResult {
+export interface CheckResult {
   issues: Issue[];
+  task_ids: Record<string, string>;
   code: string | null;
 }
 
 export interface PipelineSummary {
   id: string;
+  name: string;
   published: boolean;
+}
+
+export interface Client {
+  /** Can pipelines be published to a DAGs folder? Not in the static demo. */
+  canPublish: boolean;
+  activityTypes(): Promise<ActivityType[]>;
+  list(): Promise<PipelineSummary[]>;
+  get(id: string): Promise<Pipeline>;
+  save(pipeline: Pipeline): Promise<void>;
+  remove(id: string): Promise<void>;
+  check(pipeline: Pipeline): Promise<CheckResult>;
+  publish(id: string): Promise<void>;
 }
 
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
@@ -93,12 +119,13 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   return response.status === 204 ? (undefined as T) : response.json();
 }
 
-export const api = {
-  activityTypes: () => request<ActivityType[]>("GET", "/activity-types"),
-  list: () => request<PipelineSummary[]>("GET", "/pipelines"),
-  get: (id: string) => request<Pipeline>("GET", `/pipelines/${id}`),
-  save: (p: Pipeline) => request<Pipeline>("PUT", `/pipelines/${p.id}`, p),
-  remove: (id: string) => request<void>("DELETE", `/pipelines/${id}`),
-  validate: (p: Pipeline) => request<ValidationResult>("POST", "/validate", p),
-  publish: (id: string) => request<ValidationResult>("POST", `/pipelines/${id}/publish`),
+export const serverClient: Client = {
+  canPublish: true,
+  activityTypes: () => request("GET", "/activity-types"),
+  list: () => request("GET", "/pipelines"),
+  get: (id) => request("GET", `/pipelines/${id}`),
+  save: async (p) => void (await request("PUT", `/pipelines/${p.id}`, p)),
+  remove: (id) => request("DELETE", `/pipelines/${id}`),
+  check: (p) => request("POST", "/validate", p),
+  publish: async (id) => void (await request("POST", `/pipelines/${id}/publish`)),
 };

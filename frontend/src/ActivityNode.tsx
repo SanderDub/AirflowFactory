@@ -1,42 +1,147 @@
-import { Handle, type NodeProps, Position } from "@xyflow/react";
+import {
+  Button,
+  Menu,
+  MenuItem,
+  MenuList,
+  MenuPopover,
+  MenuTrigger,
+  Tooltip,
+} from "@fluentui/react-components";
+import {
+  ArrowCircleRightFilled,
+  ArrowRightFilled,
+  CheckmarkFilled,
+  CodeRegular,
+  CopyRegular,
+  DeleteRegular,
+  DismissFilled,
+} from "@fluentui/react-icons";
+import { Handle, type NodeProps, Position, useConnection } from "@xyflow/react";
 import { createContext, useContext } from "react";
 import type { ActivityType, Condition, Issue } from "./api";
-import { type ActivityNode, CONDITIONS } from "./graph";
+import { type ActivityNode, CONDITION_KEYS, CONDITIONS } from "./graph";
+import { ActivityIcon } from "./icons";
 
-export const EditorContext = createContext<{
+export interface EditorState {
   types: Map<string, ActivityType>;
   issues: Issue[];
-}>({ types: new Map(), issues: [] });
+  /** Conditions in use, as `<activity id>:<condition>`. */
+  connected: Set<string>;
+  remove(id: string): void;
+  copy(id: string): void;
+  showCode(): void;
+  addAfter(id: string, type: string): void;
+}
+
+export const EditorContext = createContext<EditorState>(null!);
+
+const CONDITION_ICONS: Record<Condition, typeof CheckmarkFilled> = {
+  success: CheckmarkFilled,
+  failure: DismissFilled,
+  completion: ArrowRightFilled,
+};
+
+export function ActivityMenuItems({ onPick }: { onPick: (type: string) => void }) {
+  const { types } = useContext(EditorContext);
+  return [...types.values()].map((t) => (
+    <MenuItem key={t.type} icon={<ActivityIcon type={t} />} onClick={() => onPick(t.type)}>
+      {t.label}
+    </MenuItem>
+  ));
+}
 
 export function ActivityNodeView({ id, data, selected }: NodeProps<ActivityNode>) {
-  const { types, issues } = useContext(EditorContext);
-  const definition = types.get(data.type);
-  const errors = issues.filter((i) => i.activity_id === id);
+  const editor = useContext(EditorContext);
+  const connecting = useConnection((c) => c.inProgress && c.fromNode.id !== id);
+  const definition = editor.types.get(data.type);
+  const errors = editor.issues.filter((i) => i.activity_id === id);
   return (
-    <div
-      className={`node ${selected ? "selected" : ""} ${errors.length ? "invalid" : ""}`}
-      style={{ borderTopColor: definition?.color ?? "#868e96" }}
-    >
-      <Handle type="target" position={Position.Left} />
-      <div className="node-type">{definition?.label ?? data.type}</div>
-      <div className="node-name">
-        <span aria-hidden>{definition?.icon ?? "❓"}</span> {data.name || "(geen naam)"}
+    <div className={`node ${selected ? "selected" : ""} ${data.active ? "" : "inactive"}`}>
+      {/* While connecting, the whole card is the drop target, as in Data Factory. */}
+      <Handle
+        type="target"
+        position={Position.Left}
+        isConnectableStart={false}
+        className={`node-target ${connecting ? "connecting" : ""}`}
+      />
+      <div className="node-header">
+        {definition?.label ?? data.type}
+        {!data.active && " (gedeactiveerd)"}
+      </div>
+      <div className="node-body">
+        <ActivityIcon type={definition} size={28} />
+        <span className="node-name" title={data.name}>
+          {data.name}
+        </span>
+      </div>
+      <div className="node-actions nodrag">
+        <Tooltip content="Verwijderen" relationship="label">
+          <Button
+            appearance="subtle"
+            size="small"
+            icon={<DeleteRegular />}
+            onClick={() => editor.remove(id)}
+          />
+        </Tooltip>
+        <Tooltip content="Code weergeven" relationship="label">
+          <Button
+            appearance="subtle"
+            size="small"
+            icon={<CodeRegular />}
+            onClick={editor.showCode}
+          />
+        </Tooltip>
+        <Tooltip content="Klonen" relationship="label">
+          <Button
+            appearance="subtle"
+            size="small"
+            icon={<CopyRegular />}
+            onClick={() => editor.copy(id)}
+          />
+        </Tooltip>
+        <Menu>
+          <MenuTrigger>
+            <Tooltip content="Volgende activiteit toevoegen" relationship="label">
+              <Button
+                className="node-next"
+                appearance="subtle"
+                size="small"
+                icon={<ArrowCircleRightFilled />}
+              />
+            </Tooltip>
+          </MenuTrigger>
+          <MenuPopover>
+            <MenuList>
+              <ActivityMenuItems onPick={(type) => editor.addAfter(id, type)} />
+            </MenuList>
+          </MenuPopover>
+        </Menu>
       </div>
       {errors.length > 0 && (
         <span className="node-error" title={errors.map((e) => e.message).join("\n")}>
-          !
+          {errors.length}
         </span>
       )}
-      {(Object.keys(CONDITIONS) as Condition[]).map((condition, index) => (
-        <Handle
-          key={condition}
-          id={condition}
-          type="source"
-          position={Position.Right}
-          title={CONDITIONS[condition].label}
-          style={{ top: `${25 + index * 25}%`, background: CONDITIONS[condition].color }}
-        />
-      ))}
+      <div className="connectors">
+        {CONDITION_KEYS.map((condition) => {
+          const Icon = CONDITION_ICONS[condition];
+          const used = editor.connected.has(`${id}:${condition}`);
+          return (
+            <Handle
+              key={condition}
+              id={condition}
+              type="source"
+              position={Position.Right}
+              isConnectableEnd={false}
+              title={`${CONDITIONS[condition].label}: sleep naar een andere activiteit`}
+              className={`connector ${used || condition === "success" ? "always" : ""}`}
+              style={{ color: CONDITIONS[condition].color }}
+            >
+              <Icon />
+            </Handle>
+          );
+        })}
+      </div>
     </div>
   );
 }

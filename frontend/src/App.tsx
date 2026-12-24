@@ -1,22 +1,40 @@
+import { FluentProvider, Spinner } from "@fluentui/react-components";
 import { ReactFlowProvider } from "@xyflow/react";
 import { useCallback, useEffect, useState } from "react";
-import { type ActivityType, api, type Pipeline, type PipelineSummary } from "./api";
+import type { ActivityType, Pipeline, PipelineSummary } from "./api";
+import { client } from "./client";
+import { NameDialog } from "./dialogs";
 import { Editor } from "./Editor";
+import { theme } from "./theme";
 
-const DISCARD = "Er zijn niet-opgeslagen wijzigingen. Toch doorgaan?";
+/** A DAG id derived from the name, with a number if it is taken. */
+function freeId(name: string, taken: PipelineSummary[]): string {
+  const slug = name
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "");
+  const base = /^[a-z]/.test(slug) ? slug : `pipeline_${slug}`;
+  let id = base;
+  for (let number = 2; taken.some((p) => p.id === id); number += 1) id = `${base}_${number}`;
+  return id;
+}
 
-function emptyPipeline(id: string): Pipeline {
+function emptyPipeline(name: string, taken: PipelineSummary[]): Pipeline {
   return {
     version: 1,
-    id,
+    id: freeId(name, taken),
+    name,
     description: "",
     schedule: null,
     timezone: "Europe/Amsterdam",
     start_date: new Date().toISOString().slice(0, 10),
+    end_date: null,
     catchup: false,
     max_active_runs: 1,
     tags: [],
-    parameters: {},
+    parameters: [],
     activities: [],
     dependencies: [],
   };
@@ -25,99 +43,81 @@ function emptyPipeline(id: string): Pipeline {
 export function App() {
   const [types, setTypes] = useState<ActivityType[]>([]);
   const [pipelines, setPipelines] = useState<PipelineSummary[]>([]);
-  const [current, setCurrent] = useState<Pipeline | null>(null);
-  const [dirty, setDirty] = useState(false);
+  // `opened` counts up, so that every opening starts with a fresh editor.
+  const [current, setCurrent] = useState({ opened: 0, isNew: true, pipeline: null as Pipeline | null });
+  const [naming, setNaming] = useState(false);
   const [error, setError] = useState("");
 
-  const attempt = useCallback(async (action: () => Promise<void>) => {
-    try {
-      setError("");
-      await action();
-    } catch (e) {
-      setError((e as Error).message);
-    }
-  }, []);
-  const refresh = useCallback(
-    () => attempt(async () => setPipelines(await api.list())),
-    [attempt],
+  const show = useCallback(
+    (pipeline: Pipeline, isNew: boolean) =>
+      setCurrent((c) => ({ opened: c.opened + 1, isNew, pipeline })),
+    [],
   );
+  const refresh = useCallback(async () => {
+    const list = await client.list();
+    setPipelines(list);
+    return list;
+  }, []);
+  const start = useCallback(async () => {
+    const list = await refresh();
+    if (list.length) show(await client.get(list[0].id), false);
+    else show(emptyPipeline("Pipeline1", list), true);
+  }, [refresh, show]);
+  const attempt = useCallback((action: () => Promise<void>) => {
+    action().catch((e: Error) => setError(e.message));
+  }, []);
 
   useEffect(() => {
-    attempt(async () => setTypes(await api.activityTypes()));
-    refresh();
-  }, [attempt, refresh]);
-
-  useEffect(() => {
-    if (!dirty) return;
-    const warn = (e: BeforeUnloadEvent) => e.preventDefault();
-    window.addEventListener("beforeunload", warn);
-    return () => window.removeEventListener("beforeunload", warn);
-  }, [dirty]);
-
-  const open = (id: string) => {
-    if (id === current?.id || (dirty && !confirm(DISCARD))) return;
-    attempt(async () => setCurrent(await api.get(id)));
-  };
-  const create = () => {
-    if (dirty && !confirm(DISCARD)) return;
-    const id = prompt("Naam van de pipeline (kleine letters, cijfers en _):")
-      ?.trim()
-      .toLowerCase()
-      .replace(/[\s-]+/g, "_");
-    if (!id) return;
     attempt(async () => {
-      if (pipelines.some((p) => p.id === id)) throw new Error(`'${id}' bestaat al.`);
-      setCurrent(await api.save(emptyPipeline(id)));
-      await refresh();
+      setTypes(await client.activityTypes());
+      await start();
     });
-  };
-  const remove = (id: string) => {
-    if (!confirm(`Pipeline '${id}' en de gepubliceerde DAG verwijderen?`)) return;
-    attempt(async () => {
-      await api.remove(id);
-      setCurrent(null);
-      setDirty(false);
-      await refresh();
-    });
-  };
+  }, [attempt, start]);
 
   return (
-    <div className="app">
-      <nav>
-        <h1>AirflowFactory</h1>
-        <button type="button" className="primary" onClick={create}>
-          + Nieuwe pipeline
-        </button>
-        {error && <div className="field-error">{error}</div>}
-        <ul>
-          {pipelines.map((p) => (
-            <li key={p.id}>
-              <button
-                type="button"
-                aria-current={p.id === current?.id}
-                onClick={() => open(p.id)}
-              >
-                {p.id}
-                {p.published && <span className="badge">live</span>}
-              </button>
-            </li>
-          ))}
-        </ul>
-      </nav>
-      {current && types.length > 0 ? (
-        <ReactFlowProvider key={current.id}>
+    // No className here: Fluent copies it to every portal.
+    <FluentProvider theme={theme} style={{ height: "100%" }}>
+      <div className="app">
+      {error && (
+        <div className="field-error" role="alert">
+          {error}
+        </div>
+      )}
+      {current.pipeline && types.length > 0 ? (
+        <ReactFlowProvider key={current.opened}>
           <Editor
-            pipeline={current}
+            pipeline={current.pipeline}
+            isNew={current.isNew}
             types={types}
             pipelines={pipelines}
-            onDirty={setDirty}
-            onStored={refresh}
-            onDelete={() => remove(current.id)}
+            onStored={async () => void (await refresh())}
+            onOpen={(id) => attempt(async () => show(await client.get(id), false))}
+            onNew={() => setNaming(true)}
+            onImport={(p) => show({ ...p, id: freeId(p.id, pipelines) }, true)}
+            onDelete={(id) =>
+              attempt(async () => {
+                await client.remove(id);
+                await start();
+              })
+            }
           />
         </ReactFlowProvider>
       ) : (
-        <div className="welcome">Open een pipeline of maak een nieuwe.</div>
+        !error && <Spinner className="loading" label="Laden…" />
       )}
-    </div>
+      {naming && (
+        <NameDialog
+          title="Nieuwe pipeline"
+          action="Maken"
+          initial={`Pipeline${pipelines.length + 1}`}
+          onClose={() => setNaming(false)}
+          onSubmit={(name) => {
+            setNaming(false);
+            show(emptyPipeline(name, pipelines), true);
+          }}
+        />
+      )}
+      </div>
+    </FluentProvider>
   );
 }

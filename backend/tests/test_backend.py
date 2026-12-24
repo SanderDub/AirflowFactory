@@ -6,7 +6,8 @@ from fastapi.testclient import TestClient
 from airflowfactory.app import create_app
 from airflowfactory.catalog import ACTIVITY_TYPES
 from airflowfactory.codegen import generate
-from airflowfactory.pysource import literal, scalar
+from airflowfactory.naming import task_id
+from airflowfactory.pysource import duration, literal, typed
 from airflowfactory.spec import Pipeline
 from airflowfactory.store import Store
 from airflowfactory.validation import validate
@@ -38,13 +39,35 @@ def test_literal_round_trips(value):
     assert ast.literal_eval(literal(value)) == value
 
 
-@pytest.mark.parametrize("text,expected", [
-    ("10", 10), ("1.5", 1.5), ("true", True), ("null", None), ("007", "007"),
-    ("NaN", "NaN"), ("1e999", "1e999"), ("[1]", "[1]"), ("{{ ds }}", "{{ ds }}"), ("", ""),
+@pytest.mark.parametrize("type_,text,expected", [
+    ("int", "10", 10), ("float", "1.5", 1.5), ("bool", "True", True), ("string", "007", "007"),
+    ("int", "{{ params.n }}", "{{ params.n }}"),
 ])
-def test_scalar(text, expected):
-    result = scalar(text)
+def test_typed(type_, text, expected):
+    result = typed(type_, text)
     assert result == expected and type(result) is type(expected)
+
+
+@pytest.mark.parametrize("name,expected", [
+    ("Klanten opschonen", "klanten_opschonen"), ("Café (é)!", "cafe_e"), ("1e stap", "task_1e_stap"),
+    ("print", "task_print"), ("DAG", "task_dag"), ("!!", ""),
+])
+def test_task_id(name, expected):
+    assert task_id(name) == expected
+
+
+def test_duration():
+    assert [duration(s).code for s in (0, 30, 90, 120, 43200)] == [
+        "timedelta(seconds=0)", "timedelta(seconds=30)", "timedelta(seconds=90)",
+        "timedelta(minutes=2)", "timedelta(hours=12)",
+    ]
+
+
+def test_inactive_activity_is_empty_and_not_validated():
+    broken = act("Oud script", "sql") | {"active": False, "retries": 3}
+    assert validate(pipe(broken)) == []
+    code = generate(pipe(broken))
+    assert "EmptyOperator(" in code and "retries" not in code
 
 
 def test_conditions_become_trigger_rules():
@@ -74,12 +97,16 @@ def test_dbt_arguments_are_quoted():
 
 @pytest.mark.parametrize("pipeline,expected", [
     (pipe(), "geen activiteiten"),
-    (pipe(act("Bad Name")), "kleine letters"),
-    (pipe(act("print")), "gereserveerde"),
+    (pipe(act("!!")), "Geef een naam"),
+    (pipe(act("Stap 1"), act("stap_1")), "vaker voor"),
     (pipe(act("a", "sql")), "SQL is verplicht"),
     (pipe(act("a", "nope")), "Onbekend activiteittype"),
     (pipe(act("a", "python", code="x = (")), "Python-fout"),
     (pipe(act("a", "wait", seconds="1")), "geheel getal"),
+    (pipe(act("a"), end_date="2020-01-01"), "einddatum"),
+    (pipe(act("a"), parameters=[{"name": "n", "type": "int", "value": "x"}]), "geen geldige waarde"),
+    (pipe(act("a"), parameters=[{"name": "n", "type": "float", "value": "nan"}]), "geen geldige"),
+    (pipe(act("a", "bash", command="x", oops=1)), "Onbekende instelling"),
     (pipe(act("a", "pipeline", pipeline="demo")), "zichzelf"),
     (pipe(act("a"), schedule="elke dag"), "geen geldig schema"),
     (pipe(act("a"), timezone="Mars/Base"), "tijdzone"),
@@ -125,7 +152,7 @@ def test_draft_publish_delete(setup):
     put(client, pipe(act("a")))
     assert client.post("/api/pipelines/demo/publish").status_code == 200
     assert "BashOperator" in dag.read_text()
-    assert client.get("/api/pipelines").json() == [{"id": "demo", "published": True}]
+    assert client.get("/api/pipelines").json() == [{"id": "demo", "name": "demo", "published": True}]
 
     assert client.delete("/api/pipelines/demo").status_code == 204
     assert not dag.exists() and client.get("/api/pipelines/demo").status_code == 404

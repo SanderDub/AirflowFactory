@@ -1,7 +1,6 @@
 """Helpers that turn values into Python source. All user input passes through here."""
 
 import ast
-import json
 import math
 from dataclasses import dataclass
 from typing import Any
@@ -28,19 +27,30 @@ def literal(value: Any) -> str:
     return repr(value)
 
 
-def scalar(text: str) -> Any:
-    """Interpret form input: `10`, `1.5`, `true` and `null` get a type, the rest is text."""
-    try:
-        value = json.loads(text)
-    except ValueError:
-        return text
-    if isinstance(value, float) and not math.isfinite(value):
-        return text
-    return value if value is None or isinstance(value, (bool, int, float)) else text
+def typed(type_: str, value: str) -> Any:
+    """Convert a parameter to its type. Templates stay text: Airflow renders them later."""
+    if type_ == "string" or "{{" in value:
+        return value
+    if type_ == "bool":
+        return {"true": True, "false": False}[value.strip().lower()]
+    if type_ == "int":
+        return int(value)
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError(value)
+    return number
 
 
-def scalars(mapping: dict[str, str]) -> dict[str, Any]:
-    return {key: scalar(value) for key, value in mapping.items()}
+def parameters(items: list[dict[str, str]]) -> dict[str, Any]:
+    return {p["name"]: typed(p["type"], p["value"]) for p in items}
+
+
+def duration(seconds: int) -> Raw:
+    """A readable timedelta expression."""
+    for unit, size in (("hours", 3600), ("minutes", 60)):
+        if seconds and seconds % size == 0:
+            return Raw(f"timedelta({unit}={seconds // size})")
+    return Raw(f"timedelta(seconds={seconds})")
 
 
 def indent_code(code: str, prefix: str = "    ") -> str:
