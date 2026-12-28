@@ -2,7 +2,7 @@
 // timetable, made up front with the same rules the generated DAG follows, and
 // its state is read off the clock.
 
-import type { Activity, Pipeline, Run, RunRef, StartOptions, TaskData, TaskRun, TaskState } from "../api";
+import type { Activity, Case, Pipeline, Run, RunRef, StartOptions, TaskData, TaskRun, TaskState } from "../api";
 
 type Outcome = "success" | "failed" | "skipped" | "blocked"; // blocked: after a failure
 
@@ -40,6 +40,13 @@ function sampleOutput(activity: Activity): unknown {
   if (type === "http") return { status: "ok", data: [{ id: 1, naam: "voorbeeld" }] };
   if (type === "python" || type === "bash") return "voorbeeld";
   if (type === "sql") return params.push_result ? [["voorbeeld", 1]] : undefined;
+  if (type === "filter") return ["item_1", "item_2"];
+  if (type === "variable") {
+    const text = String(params.value ?? "");
+    if ((params.type ?? "string") === "string" || text.includes("{{")) return text;
+    if (params.type === "bool") return text.trim().toLowerCase() === "true";
+    return params.type === "int" || params.type === "float" ? Number(text) : JSON.parse(text);
+  }
   if (type !== "lookup") return undefined;
   const list = /select\s+(?:distinct\s+)?(.+?)\s+from\s/is.exec(String(params.sql))?.[1] ?? "";
   const names = list.split(",").flatMap((part) => /(\w+)\s*$/.exec(part)?.[1] ?? []);
@@ -87,10 +94,14 @@ function plan(
   const activity = (a: Activity, start: number, index: number): { end: number; outcome: Outcome } => {
     const inside = (branch: string) =>
       pipeline.activities.filter((o) => o.parent?.id === a.id && o.parent.branch === branch);
-    if (a.active && a.type === "if") {
-      const chosen = options.conditions[a.id] ?? true;
-      const result = scope(inside(String(chosen)), start + 700, index);
-      skip(inside(String(!chosen)), start + 700, index);
+    if (a.active && (a.type === "if" || a.type === "switch")) {
+      const first = a.type === "if" ? "true" : (a.params.cases as Case[])[0].key;
+      const chosen = options.conditions[a.id] ?? first;
+      const result = scope(inside(chosen), start + 700, index);
+      const others = pipeline.activities.filter(
+        (o) => o.parent?.id === a.id && o.parent.branch !== chosen,
+      );
+      skip(others, start + 700, index);
       return add(a, index, start, result.end + 200, result.outcome);
     }
     if (a.active && a.type === "foreach") {
@@ -107,7 +118,7 @@ function plan(
       return add(a, index, start, end + 200, outcome);
     }
     const seconds = a.type === "wait" ? Math.min(Number(a.params.seconds), 5) : 1.2 + Math.random() * 2;
-    const failed = options.fail.includes(a.id);
+    const failed = a.active && (a.type === "fail" || options.fail.includes(a.id));
     return add(a, index, start, start + (a.active ? seconds * 1000 : 100), failed ? "failed" : "success");
   };
 

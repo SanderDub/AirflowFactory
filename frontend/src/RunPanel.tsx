@@ -15,9 +15,9 @@ import {
 } from "@fluentui/react-components";
 import { DismissRegular } from "@fluentui/react-icons";
 import { useState } from "react";
-import type { Parameter, StartOptions } from "./api";
+import type { ActivityType, Parameter, StartOptions } from "./api";
 import { DEMO } from "./client";
-import type { ActivityNode } from "./graph";
+import { type ActivityNode, branchesOf } from "./graph";
 
 /** Null when the text does not fit the type. */
 function convert(type: Parameter["type"], text: string): unknown {
@@ -43,6 +43,7 @@ function convert(type: Parameter["type"], text: string): unknown {
 export function RunPanel(props: {
   parameters: Parameter[];
   nodes: ActivityNode[];
+  types: Map<string, ActivityType>;
   dirty: boolean;
   scheduled: boolean;
   onStart: (options: StartOptions) => void;
@@ -50,9 +51,12 @@ export function RunPanel(props: {
 }) {
   const [values, setValues] = useState(() => props.parameters.map((p) => p.value));
   const [fail, setFail] = useState<string[]>([]);
-  const [conditions, setConditions] = useState<Record<string, boolean>>({});
+  const [conditions, setConditions] = useState<Record<string, string>>({});
+  const branches = (n: ActivityNode) => branchesOf(props.types.get(n.data.type), n.data.params);
   const converted = props.parameters.map((p, i) => convert(p.type, values[i]));
-  const conditionNodes = props.nodes.filter((n) => n.data.type === "if" && n.data.active);
+  const conditionNodes = props.nodes.filter(
+    (n) => (n.data.type === "if" || n.data.type === "switch") && n.data.active,
+  );
   const start = () =>
     props.onStart({
       parameters: Object.fromEntries(props.parameters.map((p, i) => [p.name, converted[i]])),
@@ -121,11 +125,12 @@ export function RunPanel(props: {
             <Field key={n.id} label={n.data.name}>
               <RadioGroup
                 layout="horizontal"
-                value={String(conditions[n.id] ?? true)}
-                onChange={(_, d) => setConditions({ ...conditions, [n.id]: d.value === "true" })}
+                value={conditions[n.id] ?? branches(n)[0].key}
+                onChange={(_, d) => setConditions({ ...conditions, [n.id]: d.value })}
               >
-                <Radio value="true" label="Waar" />
-                <Radio value="false" label="Onwaar" />
+                {branches(n).map((b) => (
+                  <Radio key={b.key} value={b.key} label={b.label} />
+                ))}
               </RadioGroup>
             </Field>
           ))}
@@ -134,7 +139,7 @@ export function RunPanel(props: {
             <h3>Laten mislukken</h3>
             <p className="hint">Zo zie je wat de rode en blauwe verbindingen doen.</p>
             {props.nodes
-              .filter((n) => n.data.active && n.data.type !== "if" && n.data.type !== "foreach")
+              .filter((n) => n.data.active && !branches(n).length && n.data.type !== "fail")
               .map((n) => (
                 <div key={n.id}>
                   <Checkbox

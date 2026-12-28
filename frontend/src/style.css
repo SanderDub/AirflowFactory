@@ -165,3 +165,6 @@ main { flex: 1; min-height: 0; display: flex; flex-direction: column; margin: 2p
 .with-button > :first-child { flex: 1; }
 .connection { display: flex; flex-direction: column; }
 .connection span + span { color: #616161; font-size: 12px; }
+
+.cases { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
+.cases .with-button { width: 100%; }

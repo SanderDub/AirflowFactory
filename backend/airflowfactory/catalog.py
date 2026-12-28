@@ -13,14 +13,15 @@ from typing import Any, Literal
 from pydantic import BaseModel
 
 from .helpers import LOOKUP_LIMIT
-from .pysource import Raw, duration, indent_code, parameters, templated_parameters
+from .pysource import Call, Raw, duration, indent_code, parameters, templated_parameters
+from .spec import Activity
 
 
 class FieldDef(BaseModel):
     name: str
     label: str
     kind: Literal["text", "code", "boolean", "number", "parameters", "headers", "select", "pipeline",
-                  "connection"] = "text"
+                  "connection", "cases"] = "text"
     required: bool = False
     default: Any = ""
     help: str = ""
@@ -75,6 +76,28 @@ class ActivityType:
         }
 
 
+def check_cases(cases: Any) -> str | None:
+    """What is wrong with the structure of the cases of a Switch, if anything."""
+    if isinstance(cases, list) and all(
+        isinstance(c, dict) and c.keys() == {"key", "value"}
+        and all(isinstance(v, str) for v in c.values()) for c in cases
+    ):
+        keys = {c["key"] for c in cases} - {"default"}
+        if len(keys) == len(cases):
+            return None
+    return "Cases: ongeldige opbouw."
+
+
+def branches_of(activity: Activity) -> dict[str, str]:
+    """The branches of a container, with their labels. A Switch has its own cases."""
+    definition = ACTIVITY_TYPES.get(activity.type)
+    if definition is None:
+        return {}
+    if activity.type != "switch" or check_cases(cases := activity.params.get("cases")):
+        return definition.branches
+    return {c["key"]: c["value"] for c in cases} | definition.branches
+
+
 STANDARD = "apache-airflow-providers-standard"
 BASH_MODULE = "airflow.providers.standard.operators.bash"
 
@@ -110,6 +133,29 @@ def _lookup(name: str, p: dict[str, Any]) -> Rendered:
             "output_processor": Raw("_first_row" if p["first_row"] else "_all_rows"),
         },
         helpers=("_fetch", "_rows", "_first_row" if p["first_row"] else "_all_rows"),
+    )
+
+
+PYTHON_MODULE = "airflow.providers.standard.operators.python"
+
+
+def _filter(name: str, p: dict[str, Any]) -> Rendered:
+    call = Call("_filter", (p["items"],), {"condition": p["condition"]})
+    return Rendered("PythonOperator", PYTHON_MODULE, {"python_callable": call}, helpers=("_filter",))
+
+
+def _variable(name: str, p: dict[str, Any]) -> Rendered:
+    call = Call("_variable", (p["value"], p["type"]))
+    return Rendered(
+        "PythonOperator", PYTHON_MODULE, {"python_callable": call}, helpers=("_variable",)
+    )
+
+
+def _fail(name: str, p: dict[str, Any]) -> Rendered:
+    return Rendered(
+        "PythonOperator", PYTHON_MODULE,
+        {"python_callable": Raw("_fail"), "op_kwargs": {"message": p["message"]}},
+        helpers=("_fail",),
     )
 
 
@@ -315,6 +361,47 @@ ACTIVITY_TYPES: dict[str, ActivityType] = {
                          help="Moet waar of onwaar opleveren, bijv. {{ params.dagen > 7 }}"),
             ],
             {"true": "Waar", "false": "Onwaar"},
+        ),
+        ActivityType(
+            "switch", "Switch", "Iteratie en voorwaarden", "switch", "#8764b8",
+            "Kiest op basis van een waarde welke activiteiten worden uitgevoerd.",
+            STANDARD, None,
+            [
+                FieldDef(name="expression", label="Expressie", required=True, templated=True,
+                         help="De waarde die met de cases wordt vergeleken, bijv. {{ params.land }}"),
+                FieldDef(name="cases", label="Cases", kind="cases", required=True, default=[],
+                         help="Past geen enkele case, dan wordt Standaard uitgevoerd"),
+            ],
+            {"default": "Standaard"},
+        ),
+        ActivityType(
+            "filter", "Filter", "Iteratie en voorwaarden", "filter", "#ca5010",
+            "Houdt van een lijst alleen de items over die aan een voorwaarde voldoen.",
+            STANDARD, _filter,
+            [
+                FieldDef(name="items", label="Items", required=True, templated=True,
+                         help="Een lijst, of een expressie die een lijst oplevert"),
+                FieldDef(name="condition", label="Voorwaarde", required=True, templated=True,
+                         help="Per item waar of onwaar, bijv. {{ item['aantal'] > 0 }}"),
+            ],
+            has_output=True,
+        ),
+        ActivityType(
+            "variable", "Variabele", "Orkestratie", "variable", "#4f6bed",
+            "Berekent één waarde, om verderop op meerdere plekken te gebruiken.",
+            STANDARD, _variable,
+            [
+                FieldDef(name="type", label="Type", kind="select", default="string", required=True,
+                         options=["string", "int", "float", "bool", "array", "object"]),
+                FieldDef(name="value", label="Waarde", templated=True),
+            ],
+            has_output=True,
+        ),
+        ActivityType(
+            "fail", "Fail", "Orkestratie", "fail", "#c50f1f",
+            "Laat de pipeline mislukken met een eigen foutmelding.",
+            STANDARD, _fail,
+            [FieldDef(name="message", label="Foutmelding", required=True, templated=True)],
         ),
     ]
 }

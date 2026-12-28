@@ -64,6 +64,7 @@ import {
   type ActivityData,
   type ActivityNode,
   autoLayout,
+  branchesOf,
   CONDITION_KEYS,
   containers,
   CONDITIONS,
@@ -227,8 +228,14 @@ export function Editor(props: {
 
   // --- Canvas editing ---
 
+  const typeMap = useMemo(() => new Map(types.map((t) => [t.type, t])), [types]);
   // An undo can remove the container that is being edited.
-  const current = scope && nodes.some((n) => n.id === scope.id) ? scope : null;
+  const holder = scope && nodes.find((n) => n.id === scope.id)?.data;
+  const current =
+    holder &&
+    branchesOf(typeMap.get(holder.type), holder.params).some((b) => b.key === scope.branch)
+      ? scope
+      : null;
   const visible = useMemo(
     () => nodes.filter((n) => sameParent(n.data.parent, current)),
     [nodes, current],
@@ -334,8 +341,18 @@ export function Editor(props: {
     setNodes((all) => all.map((n) => placed.get(n.id) ?? n));
     setTimeout(fit, 50);
   };
-  const changeNode = (id: string, change: Partial<ActivityData>) =>
-    setNodes((all) => all.map((n) => (n.id === id ? { ...n, data: { ...n.data, ...change } } : n)));
+  const changeNode = (id: string, change: Partial<ActivityData>) => {
+    const changed = nodes.map((n) => (n.id === id ? { ...n, data: { ...n.data, ...change } } : n));
+    // Deleting a case of a Switch deletes the activities in it.
+    const container = changed.find((n) => n.id === id)!.data;
+    const keys = branchesOf(typeMap.get(container.type), container.params).map((b) => b.key);
+    const orphans = changed.filter(
+      (n) => n.data.parent?.id === id && !keys.includes(n.data.parent.branch),
+    );
+    const gone = withDescendants(orphans.map((n) => n.id), changed);
+    setNodes(gone.size ? changed.filter((n) => !gone.has(n.id)) : changed);
+    if (gone.size) setEdges((all) => all.filter((e) => !gone.has(e.source) && !gone.has(e.target)));
+  };
 
   // --- Commands ---
 
@@ -480,7 +497,6 @@ export function Editor(props: {
 
   // --- Rendering ---
 
-  const typeMap = useMemo(() => new Map(types.map((t) => [t.type, t])), [types]);
   const states = useMemo(() => {
     const byTask = Map.groupBy(runData?.tasks ?? [], (t) => t.task_id);
     return new Map(
@@ -674,7 +690,7 @@ export function Editor(props: {
             onEdgesChange={onEdgesChange}
             onNodesDelete={(deleted) => remove(deleted.map((n) => n.id))}
             onNodeDoubleClick={(_, n) => {
-              const branch = typeMap.get(n.data.type)?.branches[0];
+              const branch = branchesOf(typeMap.get(n.data.type), n.data.params)[0];
               if (branch) enter({ id: n.id, branch: branch.key });
             }}
             onConnect={connect}
@@ -707,9 +723,10 @@ export function Editor(props: {
               </Button>
               {path.map((container, index) => {
                 const branch = path[index + 1]?.data.parent ?? current;
-                const label = typeMap
-                  .get(container.data.type)
-                  ?.branches.find((b) => b.key === branch.branch)?.label;
+                const label = branchesOf(
+                  typeMap.get(container.data.type),
+                  container.data.params,
+                ).find((b) => b.key === branch.branch)?.label;
                 return (
                   <span key={container.id}>
                     <ChevronRightRegular />
@@ -883,6 +900,7 @@ export function Editor(props: {
         <RunPanel
           parameters={settings.parameters}
           nodes={nodes}
+          types={typeMap}
           dirty={dirty || !stored}
           scheduled={settings.schedule !== null}
           onStart={start}
@@ -908,6 +926,7 @@ export function Editor(props: {
               taskId: result.task_ids[n.id],
               sameItem: inLoop.has(n.id),
             }))}
+          isFilter={node?.data.type === "filter"}
           loop={loop ? (result.task_ids[loop.id] ?? null) : null}
           pipelineId={settings.id}
           run={runRef}

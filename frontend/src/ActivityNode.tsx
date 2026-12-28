@@ -20,7 +20,7 @@ import {
 import { Handle, type NodeProps, Position, useConnection } from "@xyflow/react";
 import { createContext, useContext } from "react";
 import type { ActivityType, Condition, Issue, Parent, TaskState } from "./api";
-import { type ActivityNode, CONDITION_KEYS, CONDITIONS } from "./graph";
+import { type ActivityNode, CONDITION_KEYS, CONDITIONS, branchesOf } from "./graph";
 import { ActivityIcon } from "./icons";
 import { StateIcon } from "./runs";
 
@@ -86,7 +86,7 @@ export function ActivityNodeView({ id, data, selected }: NodeProps<ActivityNode>
         </span>
         {state && <StateIcon state={state} />}
       </div>
-      {definition?.branches.map((branch) => {
+      {branchesOf(definition, data.params).map((branch) => {
         const inside = editor.contents({ id, branch: branch.key });
         return (
           <div key={branch.key} className="node-branch">

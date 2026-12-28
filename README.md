@@ -112,12 +112,15 @@ volgorde en voorwaarden.
 | Upon success / failure / completion | Groen vinkje / rood kruis / blauwe pijl | `all_success` / `all_failed` / `none_skipped` |
 | ForEach | ForEach, met `{{ item }}` | Mapped task group |
 | If Condition | If-voorwaarde | `BranchPythonOperator` in combinatie met een samenvoegtaak |
+| Switch | Switch; vergelijkt als tekst | Idem, met een tak per case |
+| Filter, Set variable | Filter, Variabele | `PythonOperator` |
+| Fail | Fail | `PythonOperator` met `AirflowFailException` (geen nieuwe pogingen) |
 
 Airflow kent één trigger rule per taak. Alle verbindingen naar dezelfde
 activiteit moeten daarom dezelfde voorwaarde hebben; de editor controleert dat.
 
 Activiteiten: notebook (Papermill), SQL, Lookup, dbt, Python, shell, pipeline uitvoeren,
-HTTP, wachten, ForEach en If. **Een type toevoegen** doe je met één `ActivityType` in
+HTTP, wachten, Variabele, Fail, ForEach, If, Switch en Filter. **Een type toevoegen** doe je met één `ActivityType` in
 `backend/airflowfactory/catalog.py`; palet, formulier, validatie en
 codegeneratie volgen daaruit.
 
@@ -145,7 +148,10 @@ Airflow wordt dat deel overgeslagen.
 - Copy data: gebruik een notebook, Python of SQL. Een eigen kopieerblok zou voor
   elke combinatie van bron en doel een connector vragen die iemand moet onderhouden
 - Uitvoer van een notebook doorgeven
-- Until, Switch en variabelen
+- Until: Airflow kent geen lussen
+- Een variabele die later in de run een andere waarde krijgt: Variabele berekent één
+  waarde en verandert daarna niet meer
+- Goedkeuring door een persoon: heeft pas zin als de app een login heeft
 - Een ForEach begrenst het aantal tegelijk per activiteit, niet per hele iteratie;
   "sequentieel" is daardoor minder strikt dan in Data Factory en de volgorde staat
   niet vast

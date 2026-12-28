@@ -3,7 +3,7 @@
 import ast
 import json
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 
@@ -22,10 +22,24 @@ class Typed:
     types: dict[str, str]
 
 
+@dataclass(frozen=True)
+class Call:
+    """A call of a shared function, whose arguments may contain expressions."""
+
+    function: str
+    arguments: tuple[Any, ...]
+    # Kept as they are inside a ForEach, where `item` otherwise means its current item.
+    keywords: dict[str, Any] = field(default_factory=dict)
+
+
 def literal(value: Any) -> str:
     """Render a value as a Python literal, using readable triple quotes where safe."""
     if isinstance(value, Raw):
         return value.code
+    if isinstance(value, Call):
+        arguments = [literal(a) for a in value.arguments]
+        arguments += [f"{k}={literal(v)}" for k, v in value.keywords.items()]
+        return f"{value.function}({', '.join(arguments)})"
     if isinstance(value, Typed):
         return f"_typed({value.values!r}, {value.types!r})"
     if isinstance(value, str) and "\n" in value:

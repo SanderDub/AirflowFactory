@@ -15,13 +15,13 @@ from airflowfactory.store import Store
 from airflowfactory.validation import validate
 
 
-def act(name, type="bash", **params):
+def act(name, type="bash", /, **params):
     if type == "bash" and not params:
         params = {"command": "echo hi"}
     return {"id": name, "name": name, "type": type, "params": params}
 
 
-def inside(name, container, branch, type="bash", **params):
+def inside(name, container, branch, type="bash", /, **params):
     return act(name, type, **params) | {"parent": {"id": container, "branch": branch}}
 
 
@@ -241,7 +241,7 @@ def helpers(*names):
     ("object", [["a", 1]], None),
 ])
 def test_dynamic_parameters_keep_their_type(type_, value, expected):
-    scope, jinja = helpers("_evaluate", "_typed")
+    scope, jinja = helpers("_evaluate", "_convert", "_typed")
     render = scope["_typed"]({"p": "{{ x }}", "text": "{{ x }}", "fixed": 3}, {"p": type_})
     if expected is None:
         with pytest.raises(ValueError, match=f"'p' must be of type {type_}"):
@@ -270,3 +270,32 @@ def test_version_follows_the_content():
     first, same, other = (generate(pipe(act("a", command=c))) for c in ("x", "x", "y"))
     assert first == same
     assert version_line(first) and version_line(first) != version_line(other)
+
+
+def case(key, value):
+    return {"key": key, "value": value}
+
+
+@pytest.mark.parametrize("cases,message", [
+    ([case("a", "nl")], ""), ([], "1 tot en met 25"), ([case("a", "")], "waarde nodig"),
+    ([case("a", "nl"), case("b", "nl")], "andere waarde"),
+    ([case("a", "nl"), case("a", "be")], "opbouw"), ([case("default", "nl")], "opbouw"),
+    ([case(["a"], "nl")], "opbouw"), ("nl", "opbouw"), ([{"key": "a"}], "opbouw"),
+])
+def test_switch_cases(cases, message):
+    found = messages(pipe(act("s", "switch", expression="{{ ds }}", cases=cases),
+                          inside("x", "s", "default")))
+    assert message in found if message else found == ""
+
+
+def test_switch_without_that_case():
+    assert "onbekende container" in messages(pipe(
+        act("s", "switch", expression="{{ ds }}", cases=[case("a", "nl")]), inside("x", "s", "b")))
+
+
+@pytest.mark.parametrize("type_,value,ok", [
+    ("string", "", True), ("int", "7", True), ("int", "x", False), ("array", "[1]", True),
+    ("array", "1", False), ("int", "{{ params.x }}", True),
+])
+def test_variable_value(type_, value, ok):
+    assert (messages(pipe(act("v", "variable", type=type_, value=value))) == "") == ok

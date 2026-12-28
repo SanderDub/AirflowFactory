@@ -1,7 +1,7 @@
 // Conversion between the pipeline spec and what React Flow draws, plus graph helpers.
 
 import { type Edge, MarkerType, type Node } from "@xyflow/react";
-import type { Activity, ActivityType, Condition, Dependency, Parent } from "./api";
+import type { Activity, ActivityType, Case, Condition, Dependency, Parent } from "./api";
 
 export type ActivityData = Omit<Activity, "id" | "position"> & Record<string, unknown>;
 export type ActivityNode = Node<ActivityData, "activity">;
@@ -76,6 +76,19 @@ export function newNode(
     retry_delay_seconds: 30,
     timeout_seconds: 12 * 3600,
   });
+}
+
+/** The branches of a container; a Switch also has one for each of its cases. */
+export function branchesOf(
+  type: ActivityType | undefined,
+  params: Activity["params"],
+): ActivityType["branches"] {
+  if (!type) return [];
+  const cases = type.type === "switch" ? ((params.cases as Case[] | undefined) ?? []) : [];
+  return [
+    ...cases.map((c) => ({ key: c.key, label: c.value || "(leeg)" })),
+    ...type.branches,
+  ];
 }
 
 export const sameParent = (a: Parent | null, b: Parent | null) =>
