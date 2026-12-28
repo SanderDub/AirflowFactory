@@ -899,14 +899,18 @@ export function Editor(props: {
                 n.id !== node?.id &&
                 upstream.has(n.id) &&
                 result.task_ids[n.id] &&
-                !typeMap.get(n.data.type)?.branches.length,
+                n.data.active &&
+                typeMap.get(n.data.type)?.has_output &&
+                !(n.data.type === "sql" && !n.data.params.push_result),
             )
             .map((n) => ({
               name: n.data.name,
               taskId: result.task_ids[n.id],
               sameItem: inLoop.has(n.id),
             }))}
-          inForEach={loop !== undefined}
+          loop={loop ? (result.task_ids[loop.id] ?? null) : null}
+          pipelineId={settings.id}
+          run={runRef}
           onClose={() => setPanel(null)}
           onApply={(value) => {
             panel.apply(value);

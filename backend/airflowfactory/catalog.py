@@ -12,13 +12,15 @@ from typing import Any, Literal
 
 from pydantic import BaseModel
 
-from .pysource import Raw, duration, indent_code, parameters
+from .helpers import LOOKUP_LIMIT
+from .pysource import Raw, duration, indent_code, parameters, templated_parameters
 
 
 class FieldDef(BaseModel):
     name: str
     label: str
-    kind: Literal["text", "code", "boolean", "number", "parameters", "headers", "select", "pipeline"] = "text"
+    kind: Literal["text", "code", "boolean", "number", "parameters", "headers", "select", "pipeline",
+                  "connection"] = "text"
     required: bool = False
     default: Any = ""
     help: str = ""
@@ -36,6 +38,7 @@ class Rendered:
     module: str
     kwargs: dict[str, Any]
     preamble: str = ""  # module-level source, e.g. a callable
+    helpers: tuple[str, ...] = ()  # names of shared functions in `helpers.py`
 
 
 @dataclass(frozen=True)
@@ -51,6 +54,8 @@ class ActivityType:
     fields: list[FieldDef] = field(default_factory=list)
     # Containers hold other activities; `codegen.py` knows how to build them.
     branches: dict[str, str] = field(default_factory=dict)
+    # Whether later activities can use a result of this one.
+    has_output: bool = False
 
     def values(self, params: dict[str, Any]) -> dict[str, Any]:
         return {f.name: params.get(f.name, f.default) for f in self.fields}
@@ -65,6 +70,7 @@ class ActivityType:
             "description": self.description,
             "provider": self.provider,
             "fields": [f.model_dump() for f in self.fields],
+            "has_output": self.has_output,
             "branches": [{"key": k, "label": v} for k, v in self.branches.items()],
         }
 
@@ -76,7 +82,7 @@ BASH_MODULE = "airflow.providers.standard.operators.bash"
 def _notebook(name: str, p: dict[str, Any]) -> Rendered:
     kwargs = {"input_nb": p["input"], "output_nb": p["output"]}
     if p["parameters"]:
-        kwargs["parameters"] = parameters(p["parameters"])
+        kwargs["parameters"] = templated_parameters(p["parameters"])
     if p["kernel"]:
         kwargs["kernel_name"] = p["kernel"]
     return Rendered(
@@ -90,6 +96,20 @@ def _sql(name: str, p: dict[str, Any]) -> Rendered:
         kwargs["do_xcom_push"] = False
     return Rendered(
         "SQLExecuteQueryOperator", "airflow.providers.common.sql.operators.sql", kwargs
+    )
+
+
+def _lookup(name: str, p: dict[str, Any]) -> Rendered:
+    # One row more than allowed, to notice that there are too many.
+    count = 1 if p["first_row"] else LOOKUP_LIMIT + 1
+    return Rendered(
+        "SQLExecuteQueryOperator", "airflow.providers.common.sql.operators.sql",
+        {
+            "conn_id": p["conn_id"], "sql": p["sql"],
+            "handler": Raw(f"_fetch({count})"),
+            "output_processor": Raw("_first_row" if p["first_row"] else "_all_rows"),
+        },
+        helpers=("_fetch", "_rows", "_first_row" if p["first_row"] else "_all_rows"),
     )
 
 
@@ -125,7 +145,10 @@ def _http(name: str, p: dict[str, Any]) -> Rendered:
         kwargs["headers"] = parameters(p["headers"])
     if p["body"]:
         kwargs["data"] = p["body"]
-    return Rendered("HttpOperator", "airflow.providers.http.operators.http", kwargs)
+    kwargs["response_filter"] = Raw("_body")
+    return Rendered(
+        "HttpOperator", "airflow.providers.http.operators.http", kwargs, helpers=("_body",)
+    )
 
 
 def _pipeline(name: str, p: dict[str, Any]) -> Rendered:
@@ -136,7 +159,7 @@ def _pipeline(name: str, p: dict[str, Any]) -> Rendered:
     if p["wait"]:
         kwargs["poke_interval"] = 15
     if p["parameters"]:
-        kwargs["conf"] = parameters(p["parameters"])
+        kwargs["conf"] = templated_parameters(p["parameters"])
     return Rendered(
         "TriggerDagRunOperator", "airflow.providers.standard.operators.trigger_dagrun", kwargs
     )
@@ -174,12 +197,29 @@ ACTIVITY_TYPES: dict[str, ActivityType] = {
             "Voert SQL uit op een Airflow-connectie (Postgres, Trino, DuckDB, ...).",
             "apache-airflow-providers-common-sql", _sql,
             [
-                FieldDef(name="conn_id", label="Connectie-ID", required=True, templated=True,
-                         help="De naam van de connectie in Airflow"),
+                FieldDef(name="conn_id", label="Connectie", kind="connection", required=True,
+                         templated=True, help="Een connectie uit Airflow"),
                 FieldDef(name="sql", label="SQL", kind="code", language="sql", required=True, templated=True),
-                FieldDef(name="push_result", label="Resultaat doorgeven (XCom)", kind="boolean",
-                         default=False, help="Alleen voor kleine resultaten"),
+                FieldDef(name="push_result", label="Resultaat doorgeven", kind="boolean",
+                         default=False,
+                         help="Alleen voor kleine resultaten; met Lookup krijg je ook kolomnamen"),
             ],
+            has_output=True,
+        ),
+        ActivityType(
+            "lookup", "Lookup", "Orkestratie", "lookup", "#0f6cbd",
+            "Leest een kleine tabel of lijst uit een database, om verderop te gebruiken.",
+            "apache-airflow-providers-common-sql", _lookup,
+            [
+                FieldDef(name="conn_id", label="Connectie", kind="connection", required=True,
+                         templated=True, help="Een connectie uit Airflow"),
+                FieldDef(name="sql", label="Query", kind="code", language="sql", required=True,
+                         templated=True),
+                FieldDef(name="first_row", label="Alleen eerste rij", kind="boolean", default=True,
+                         help=f"Uit = een lijst met alle rijen, bijv. voor ForEach "
+                              f"(maximaal {LOOKUP_LIMIT})"),
+            ],
+            has_output=True,
         ),
         ActivityType(
             "dbt", "dbt", "Transformatie", "transform", "#d9480f",
@@ -204,12 +244,15 @@ ACTIVITY_TYPES: dict[str, ActivityType] = {
                          default='print("Hallo vanuit", context["dag"].dag_id)',
                          help="De body van een functie; met return geef je een waarde door"),
             ],
+            has_output=True,
         ),
         ActivityType(
             "bash", "Shell-script", "Code", "terminal", "#424242",
             "Voert een shell-commando uit op de worker.",
             STANDARD, _bash,
-            [FieldDef(name="command", label="Commando", kind="code", required=True, templated=True)],
+            [FieldDef(name="command", label="Commando", kind="code", required=True, templated=True,
+                      help="De laatste regel van de uitvoer wordt doorgegeven")],
+            has_output=True,
         ),
         ActivityType(
             "pipeline", "Pipeline aanroepen", "Orkestratie", "pipeline", "#117865",
@@ -229,8 +272,8 @@ ACTIVITY_TYPES: dict[str, ActivityType] = {
             "Roept een HTTP-endpoint aan via een Airflow-connectie.",
             "apache-airflow-providers-http", _http,
             [
-                FieldDef(name="conn_id", label="Connectie-ID", required=True, templated=True,
-                         help="De connectie bevat host en inloggegevens"),
+                FieldDef(name="conn_id", label="Connectie", kind="connection", required=True,
+                         templated=True, help="De connectie bevat host en inloggegevens"),
                 FieldDef(name="method", label="Methode", kind="select", default="GET",
                          required=True, options=["GET", "POST", "PUT", "PATCH", "DELETE"]),
                 FieldDef(name="endpoint", label="Endpoint", required=True, templated=True,
@@ -239,6 +282,7 @@ ACTIVITY_TYPES: dict[str, ActivityType] = {
                          templated=True, advanced=True),
                 FieldDef(name="body", label="Body", kind="code", templated=True, advanced=True),
             ],
+            has_output=True,
         ),
         ActivityType(
             "wait", "Wachten", "Orkestratie", "wait", "#8a5a00",
@@ -256,7 +300,7 @@ ACTIVITY_TYPES: dict[str, ActivityType] = {
                          help='Een lijst zoals ["nl", "be"], of een expressie die een lijst '
                               "oplevert, zoals {{ params.landen }}"),
                 FieldDef(name="sequential", label="Sequentieel", kind="boolean", default=False,
-                         help="Voert elke activiteit voor één item tegelijk uit"),
+                         help="Voert elke activiteit voor één item tegelijk uit; de volgorde staat niet vast"),
                 FieldDef(name="batch_count", label="Aantal tegelijk", kind="number", default=20,
                          help="Airflow begrenst per activiteit, niet per hele iteratie"),
             ],

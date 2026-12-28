@@ -1,3 +1,4 @@
+import json
 import ast
 
 import pytest
@@ -5,7 +6,8 @@ from fastapi.testclient import TestClient
 
 from airflowfactory.app import create_app
 from airflowfactory.catalog import ACTIVITY_TYPES
-from airflowfactory.codegen import generate
+from airflowfactory.helpers import HELPERS
+from airflowfactory.codegen import generate, version_line
 from airflowfactory.naming import task_id
 from airflowfactory.pysource import duration, literal, typed
 from airflowfactory.spec import Pipeline
@@ -200,3 +202,71 @@ def test_unsafe_ids_are_rejected(setup, bad):
     body = pipe(act("a")).model_dump(mode="json")
     assert client.put(f"/api/pipelines/{bad}", json=body).status_code in (400, 404, 405, 422)
     assert list((root / "pipelines").iterdir()) == []
+
+
+def param(type_, value, name="p"):
+    return {"name": name, "type": type_, "value": value}
+
+
+@pytest.mark.parametrize("type_,value,ok", [
+    ("array", '["nl", 1]', True), ("array", '{"a": 1}', False), ("array", "nl, be", False),
+    ("object", '{"a": 1}', True), ("object", "[1]", False), ("array", "{{ params.x }}", True),
+])
+def test_array_and_object_parameters(type_, value, ok):
+    issues = validate(pipe(act("nb", "notebook", input="a", output="b",
+                               parameters=[param(type_, value)])))
+    assert (issues == []) == ok
+
+
+def helpers(*names):
+    from decimal import Decimal
+
+    from jinja2 import Environment, StrictUndefined
+    from jinja2.nativetypes import NativeEnvironment
+
+    scope = {"json": json, "StrictUndefined": StrictUndefined,
+             "NativeEnvironment": NativeEnvironment, "Decimal": Decimal}
+    for name in names:
+        exec(HELPERS[name], scope)
+    return scope, Environment()
+
+
+@pytest.mark.parametrize("type_,value,expected", [
+    ("int", 7, 7), ("int", "7", 7), ("int", 7.0, 7), ("int", 7.5, None), ("int", True, None),
+    ("int", None, None), ("int", "x", None), ("float", 1, 1.0), ("float", "1.5", 1.5),
+    ("bool", False, False), ("bool", "true", True), ("bool", 1, None), ("bool", "ja", None),
+    ("array", [1, "a"], [1, "a"]), ("array", (1,), [1]), ("array", '["a", null]', ["a", None]),
+    ("array", {"a": 1}, None), ("array", "x", None),
+    ("object", {"a": [1]}, {"a": [1]}), ("object", '{"a": true}', {"a": True}),
+    ("object", [["a", 1]], None),
+])
+def test_dynamic_parameters_keep_their_type(type_, value, expected):
+    scope, jinja = helpers("_evaluate", "_typed")
+    render = scope["_typed"]({"p": "{{ x }}", "text": "{{ x }}", "fixed": 3}, {"p": type_})
+    if expected is None:
+        with pytest.raises(ValueError, match=f"'p' must be of type {type_}"):
+            render({"x": value}, jinja)
+    else:
+        result = render({"x": value}, jinja)
+        assert result == {"p": expected, "text": str(value), "fixed": 3}
+        assert type(result["p"]) is type(expected)
+
+
+def test_lookup_rejects_too_many_rows():
+    scope, _ = helpers("_rows", "_first_row", "_all_rows")
+    columns = [[("id", None), ("naam", None)]]
+    assert scope["_all_rows"]([[(1, "a")]], columns) == [[{"id": 1, "naam": "a"}]]
+    assert scope["_first_row"]([[]], columns) == [None]
+    with pytest.raises(ValueError, match="more than 5000"):
+        scope["_all_rows"]([[(1, "a")] * 5001], columns)
+
+
+def test_only_needed_helpers_are_generated():
+    code = generate(pipe(act("a", "http", conn_id="c", endpoint="/")))
+    assert "def _body(" in code and "NativeEnvironment" not in code and "import json" not in code
+
+
+def test_version_follows_the_content():
+    first, same, other = (generate(pipe(act("a", command=c))) for c in ("x", "x", "y"))
+    assert first == same
+    assert version_line(first) and version_line(first) != version_line(other)

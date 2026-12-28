@@ -119,6 +119,8 @@ def _check_params(activity: Activity, pipeline_id: str) -> list[Issue]:
         except (SyntaxError, ValueError) as error:
             line = getattr(error, "lineno", None)
             add(f"Python-fout{f' bij regel {line}' if line else ''}: {error.args[0]}", "code")
+    if activity.type in ("sql", "lookup") and values["sql"].strip().endswith(".sql"):
+        add("Zet hier de SQL zelf neer, geen bestandsnaam.", "sql")
     if activity.type == "if" and "{{" not in values["expression"]:
         add("Gebruik een expressie, bijv. {{ params.dagen > 7 }}.", "expression")
     if activity.type == "foreach":

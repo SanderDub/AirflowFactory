@@ -9,11 +9,13 @@ import {
   InfoLabel,
   Link,
   Option,
+  Tooltip,
 } from "@fluentui/react-components";
-import { AddRegular, DeleteRegular } from "@fluentui/react-icons";
+import { AddRegular, ArrowClockwiseRegular, DeleteRegular } from "@fluentui/react-icons";
 import CodeMirror from "@uiw/react-codemirror";
 import { type FocusEvent, type ReactElement, type ReactNode, useEffect, useState } from "react";
-import type { FieldDef, Parameter, ParamValue } from "./api";
+import type { Connection, FieldDef, Parameter, ParamValue } from "./api";
+import { client } from "./client";
 
 export const LANGUAGES = { python: [python()], sql: [sql()], text: [] };
 
@@ -43,11 +45,19 @@ export function Row(props: {
   );
 }
 
+const EXAMPLES: Partial<Record<Parameter["type"], string>> = {
+  bool: "true of false",
+  array: '["nl", "be"]',
+  object: '{"land": "nl"}',
+};
+
 const TYPES: Record<Parameter["type"], string> = {
   string: "String",
   int: "Int",
   float: "Float",
   bool: "Bool",
+  array: "Array",
+  object: "Object",
 };
 
 export function ParameterTable(props: {
@@ -143,10 +153,10 @@ export function ParameterTable(props: {
                     </Dropdown>
                   </td>
                 )}
-                <td onFocus={() => setFocused(index)} onBlur={(e) => leaves(e) && setFocused(null)}>
+                <td onFocus={() => setFocused(index)} onBlur={(e) => onLeave(e, () => setFocused((f) => (f === index ? null : f)))}>
                   <Input
                     aria-label={`${props.valueLabel ?? "Waarde"} ${index + 1}`}
-                    placeholder={item.type === "bool" ? "true of false" : undefined}
+                    placeholder={EXAMPLES[item.type]}
                     value={item.value}
                     onChange={(_, d) => edit(index, { value: d.value })}
                   />
@@ -167,8 +177,25 @@ export function ParameterTable(props: {
   );
 }
 
-/** Does the focus move out of the element that the handler is on? */
-const leaves = (e: FocusEvent) => !e.currentTarget.contains(e.relatedTarget);
+let pressed = false;
+addEventListener("pointerdown", () => (pressed = true), true);
+for (const type of ["pointerup", "pointercancel"])
+  addEventListener(type, () => (pressed = false), true);
+
+/**
+ * Calls `hide` once the focus has left the element of the handler. While the
+ * mouse button is down it waits: hiding something then would move the page
+ * under the pointer, and the click would miss its target.
+ */
+function onLeave(e: FocusEvent, hide: () => void) {
+  const element = e.currentTarget;
+  if (element.contains(e.relatedTarget)) return;
+  const check = () => {
+    if (pressed) setTimeout(check, 50);
+    else if (!element.contains(document.activeElement)) hide();
+  };
+  setTimeout(check);
+}
 
 function DynamicLink({ onClick }: { onClick: () => void }) {
   return (
@@ -244,6 +271,8 @@ export function FieldInput(props: {
     control = (
       <PipelinePicker label={label} value={text} pipelines={props.pipelines} onChange={onChange} />
     );
+  } else if (field.kind === "connection") {
+    control = <ConnectionPicker label={label} value={text} onChange={onChange} />;
   } else {
     control = (
       <Input
@@ -266,7 +295,7 @@ export function FieldInput(props: {
       error={props.error}
       wide={field.kind === "code" || isTable}
     >
-      <div onFocus={() => setFocused(true)} onBlur={(e) => leaves(e) && setFocused(false)}>
+      <div onFocus={() => setFocused(true)} onBlur={(e) => onLeave(e, () => setFocused(false))}>
         {control}
         {focused && field.templated && !isTable && (
           <DynamicLink onClick={() => props.onDynamic(text, onChange)} />
@@ -292,6 +321,7 @@ function PipelinePicker(props: {
     <Combobox
       aria-label={props.label}
       freeform
+      positioning="above" // keeps the link for dynamic content, below the field, in reach
       placeholder="Kies een pipeline of typ een DAG-ID"
       value={query}
       selectedOptions={[props.value]}
@@ -305,6 +335,82 @@ function PipelinePicker(props: {
         </Option>
       ))}
     </Combobox>
+  );
+}
+
+/** Fetched when a field is first used, and again after five minutes or an error. */
+let connections: { at: number; list: Promise<Connection[]> } | undefined;
+function loadConnections(force = false): Promise<Connection[]> {
+  if (force || !connections || Date.now() - connections.at > 300_000) {
+    const list = client.config().then((c) => (c.can_run ? client.connections() : []));
+    connections = { at: Date.now(), list };
+    list.catch(() => (connections = undefined));
+  }
+  return connections.list;
+}
+
+function ConnectionPicker(props: {
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+}) {
+  const { value } = props;
+  const [list, setList] = useState<Connection[]>([]);
+  const [note, setNote] = useState("");
+  const [filtering, setFiltering] = useState(false);
+  const load = (force = false) =>
+    loadConnections(force).then(
+      (found) => {
+        setList(found);
+        setNote("");
+      },
+      (e: Error) => setNote(`De connecties zijn niet opgehaald: ${e.message}`),
+    );
+  useEffect(() => void load(), []);
+  const matches = list.filter(
+    (c) => !filtering || `${c.id} ${c.type}`.toLowerCase().includes(value.toLowerCase()),
+  );
+  // Connections from environment variables or a vault are not listed by Airflow.
+  const unknown = list.length > 0 && value && !value.includes("{{") && !list.some((c) => c.id === value);
+  return (
+    <>
+      <div className="with-button">
+        <Combobox
+          aria-label={props.label}
+          freeform
+          positioning="above" // keeps the link for dynamic content, below the field, in reach
+          placeholder={list.length ? "Kies een connectie" : "Naam van de connectie in Airflow"}
+          value={value}
+          selectedOptions={value ? [value] : []}
+          onChange={(e) => {
+            setFiltering(true);
+            props.onChange(e.target.value);
+          }}
+          onOpenChange={(_, d) => d.open && setFiltering(false)}
+          // Typing also clears the selection, which arrives here without a value.
+          onOptionSelect={(_, d) => d.optionValue !== undefined && props.onChange(d.optionValue)}
+        >
+          {matches.map((c) => (
+            <Option key={c.id} value={c.id} text={c.id}>
+              <span className="connection">
+                <span>{c.id}</span>
+                <span>{[c.type, c.description].filter(Boolean).join(" · ")}</span>
+              </span>
+            </Option>
+          ))}
+        </Combobox>
+        <Tooltip content="Connecties vernieuwen" relationship="label">
+          <Button appearance="subtle" icon={<ArrowClockwiseRegular />} onClick={() => load(true)} />
+        </Tooltip>
+      </div>
+      {note && <div className="hint">{note}</div>}
+      {unknown && (
+        <div className="hint">
+          Niet gevonden in de lijst van Airflow. Dat kan kloppen als de connectie uit een
+          omgevingsvariabele of kluis komt.
+        </div>
+      )}
+    </>
   );
 }
 

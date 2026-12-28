@@ -1,13 +1,15 @@
 """Starts and follows runs through the Airflow REST API (v2)."""
 
+import json
 import threading
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Literal
 from urllib.parse import quote
 
 import httpx
 from pydantic import BaseModel
 
+from .codegen import version_line
 from .naming import condition_id, items_id
 
 # The many Airflow task states, reduced to what the editor shows.
@@ -25,6 +27,9 @@ TASK_STATES = {
     "queued": "queued",
     "scheduled": "queued",
 }
+
+
+MAX_OUTPUT = 1_000_000  # characters of JSON sent to the browser
 
 
 class AirflowError(Exception):
@@ -50,6 +55,23 @@ class TaskRun(BaseModel):
     end: datetime | None
     log_task_id: str
     attempt: int
+
+
+class TaskData(BaseModel):
+    """What an activity received and returned."""
+
+    input: dict[str, Any]
+    output: Any
+    has_output: bool
+    too_large: bool = False  # `output` is left out
+
+
+class Connection(BaseModel):
+    """Only what is needed to choose one: no host, login or password."""
+
+    id: str
+    type: str
+    description: str
 
 
 class Airflow:
@@ -99,9 +121,16 @@ class Airflow:
         return reply.json() if reply.content else None
 
     def has_loaded(self, dag_id: str, source: str) -> bool:
-        """Has Airflow read exactly this version of the DAG file?"""
-        found = self._request("GET", ["dagSources", dag_id], missing_ok=True)
-        return bool(found) and (found["content"] or "").strip() == source.strip()
+        """Would a run started now use exactly this version of the DAG?
+
+        Comparing `dagSources` is not enough: Airflow updates the source at once, but
+        the structure at most every `min_serialized_dag_update_interval` seconds.
+        """
+        version = version_line(source)
+        if version is None:
+            raise AirflowError("Publiceer de pipeline opnieuw; de DAG heeft nog geen versie.")
+        found = self._request("GET", ["dags", dag_id, "details"], missing_ok=True)
+        return bool(found) and version in (found["doc_md"] or "")
 
     def import_error(self, file_name: str) -> str | None:
         found = self._request("GET", ["importErrors"], params={"limit": 100})
@@ -149,6 +178,34 @@ class Airflow:
         )
         return format_log(found["content"])
 
+    def data(self, dag_id: str, run_id: str, task_id: str, index: int) -> TaskData:
+        task = ["dags", dag_id, "dagRuns", run_id, "taskInstances", task_id]
+        found = self._request("GET", task if index < 0 else [*task, str(index)])
+        fields = {k: v for k, v in (found.get("rendered_fields") or {}).items()
+                  if v not in (None, "", [], {}, "[]", "{}")}
+        entry = self._request(
+            "GET", [*task, "xcomEntries", "return_value"], missing_ok=True,
+            params={"map_index": index},
+        )
+        output = plain(parse(entry["value"])) if entry else None
+        too_large = len(json.dumps(output)) > MAX_OUTPUT
+        return TaskData(input=fields, output=None if too_large else output,
+                        has_output=entry is not None, too_large=too_large)
+
+    def connections(self) -> list[Connection]:
+        found: list[dict[str, Any]] = []
+        while True:
+            page = self._request("GET", ["connections"],
+                                 params={"limit": 100, "offset": len(found)})
+            found += page["connections"]
+            if not page["connections"] or len(found) >= page["total_entries"]:
+                break
+        return sorted(
+            (Connection(id=c["connection_id"], type=c["conn_type"] or "",
+                        description=c["description"] or "") for c in found),
+            key=lambda c: c.id.lower(),
+        )
+
     def cancel(self, dag_id: str, run_id: str) -> Run:
         return _run(self._request(
             "PATCH", ["dags", dag_id, "dagRuns", run_id], json={"state": "failed"}
@@ -173,9 +230,36 @@ def _run(data: dict[str, Any]) -> Run:
     )
 
 
+def parse(stored: Any) -> Any:
+    """Airflow returns a stored result as JSON text, or already parsed."""
+    if isinstance(stored, str):
+        try:
+            return json.loads(stored)
+        except ValueError:
+            pass
+    return stored
+
+
+def plain(value: Any) -> Any:
+    """Unwraps the types Airflow stores as `{"__classname__": ..., "__data__": ...}`."""
+    if isinstance(value, dict):
+        if "__classname__" in value:
+            data = value.get("__data__")
+            if value["__classname__"].endswith("datetime.datetime") and isinstance(data, dict):
+                return datetime.fromtimestamp(data["timestamp"], timezone.utc).isoformat()
+            return plain(data)
+        return {k: plain(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [plain(v) for v in value]
+    return value
+
+
 def merge_tasks(instances: list[dict[str, Any]]) -> list[TaskRun]:
     """One row per activity: folds the helper tasks of a container into its own row."""
     by_key = {(i["task_id"], i["map_index"]): i for i in instances}
+    # Airflow leaves the display name out for some iterations that it adds during the run.
+    names = {i["task_id"]: i["task_display_name"] for i in instances
+             if i["task_display_name"] != i["task_id"]}
     rows = []
     for (task_id, index), instance in by_key.items():
         if "__" in task_id:
@@ -195,7 +279,7 @@ def merge_tasks(instances: list[dict[str, Any]]) -> list[TaskRun]:
                 state = "running" if entry_state == "success" else entry_state
         rows.append(TaskRun(
             task_id=task_id,
-            name=instance["task_display_name"],
+            name=names.get(task_id, instance["task_display_name"]),
             index=index,
             state=state,
             start=start,

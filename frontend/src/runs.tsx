@@ -11,6 +11,8 @@ import {
 } from "@fluentui/react-components";
 import {
   ArrowClockwiseRegular,
+  ArrowEnterRegular,
+  ArrowExitRegular,
   CheckmarkCircleFilled,
   ClockRegular,
   DismissCircleFilled,
@@ -20,8 +22,8 @@ import {
   StopRegular,
   SubtractCircleFilled,
 } from "@fluentui/react-icons";
-import { useCallback, useEffect, useRef, useState } from "react";
-import type { Run, RunRef, TaskRun, TaskState } from "./api";
+import { type ReactElement, useCallback, useEffect, useRef, useState } from "react";
+import type { Run, RunRef, TaskData, TaskRun, TaskState } from "./api";
 import { client, DEMO } from "./client";
 
 const LABELS: Record<TaskState, string> = {
@@ -124,14 +126,31 @@ export function useRun(ref: RunRef | null) {
   return { data: data?.run.id === id ? data : null, error, refresh };
 }
 
-function LogPanel(props: { run: RunRef; task: TaskRun; onClose: () => void }) {
-  const { run, task } = props;
+type View = "input" | "output" | "log";
+const VIEWS: Record<View, string> = { input: "Invoer", output: "Uitvoer", log: "Logboek" };
+const VIEW_ICONS: Record<View, ReactElement> = {
+  input: <ArrowEnterRegular />,
+  output: <ArrowExitRegular />,
+  log: <DocumentTextRegular />,
+};
+
+function format(view: "input" | "output", data: TaskData): string {
+  if (view === "input") return JSON.stringify(data.input, null, 2);
+  if (data.too_large) return "De uitvoer is te groot om hier te tonen.";
+  return data.has_output
+    ? JSON.stringify(data.output, null, 2)
+    : "Deze activiteit heeft geen uitvoer doorgegeven.";
+}
+
+function TaskPanel(props: { run: RunRef; task: TaskRun; view: View; onClose: () => void }) {
+  const { task, view } = props;
   const [text, setText] = useState<string | null>(null);
-  const target = useRef({ run, task }); // the log as it was when opened
+  const target = useRef(props); // as it was when opened
   useEffect(() => {
-    client
-      .log(target.current.run, target.current.task)
-      .then(setText, (e: Error) => setText(e.message));
+    const { run, task, view } = target.current;
+    const load =
+      view === "log" ? client.log(run, task) : client.data(run, task).then((d) => format(view, d));
+    load.then(setText, (e: Error) => setText(e.message));
   }, []);
   return (
     <Drawer
@@ -152,7 +171,7 @@ function LogPanel(props: { run: RunRef; task: TaskRun; onClose: () => void }) {
             />
           }
         >
-          Logboek: {task.name}
+          {VIEWS[view]}: {task.name}
           {task.index >= 0 && ` [${task.index + 1}]`}
         </DrawerHeaderTitle>
       </DrawerHeader>
@@ -176,7 +195,7 @@ export function RunDetails(props: {
 }) {
   const { target } = props;
   const { data, error, refresh } = useRun(target);
-  const [logFor, setLogFor] = useState<TaskRun | null>(null);
+  const [opened, setOpened] = useState<{ task: TaskRun; view: View } | null>(null);
   if (!data) return error ? <div className="field-error">{error}</div> : <Spinner label="Laden…" />;
   const { run, tasks } = data;
   const act = (action: (run: RunRef) => Promise<void>) =>
@@ -235,7 +254,7 @@ export function RunDetails(props: {
             <th>Gestart</th>
             <th>Duur</th>
             <th className="timeline">Tijdlijn</th>
-            <th aria-label="Logboek" />
+            <th>Details</th>
           </tr>
         </thead>
         <tbody>
@@ -266,14 +285,19 @@ export function RunDetails(props: {
                 </td>
                 <td>
                   {task.start && (
-                    <Tooltip content="Logboek" relationship="label">
-                      <Button
-                        size="small"
-                        appearance="subtle"
-                        icon={<DocumentTextRegular />}
-                        onClick={() => setLogFor(task)}
-                      />
-                    </Tooltip>
+                    <>
+                      {(Object.keys(VIEWS) as View[]).map((view) => (
+                        <Tooltip key={view} content={VIEWS[view]} relationship="label">
+                          <Button
+                            size="small"
+                            appearance="subtle"
+                            disabled={view === "output" && !task.end}
+                            icon={VIEW_ICONS[view]}
+                            onClick={() => setOpened({ task, view })}
+                          />
+                        </Tooltip>
+                      ))}
+                    </>
                   )}
                 </td>
               </tr>
@@ -281,7 +305,7 @@ export function RunDetails(props: {
           })}
         </tbody>
       </table>
-      {logFor && <LogPanel run={target} task={logFor} onClose={() => setLogFor(null)} />}
+      {opened && <TaskPanel run={target} {...opened} onClose={() => setOpened(null)} />}
     </div>
   );
 }
