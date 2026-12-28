@@ -26,9 +26,10 @@ import {
 } from "@fluentui/react-icons";
 import CodeMirror from "@uiw/react-codemirror";
 import { type ReactNode, useEffect, useRef, useState } from "react";
-import type { CheckResult, Settings } from "./api";
+import type { CheckResult, RunRef, Settings } from "./api";
 import { LANGUAGES } from "./fields";
 import type { ActivityNode } from "./graph";
+import { useSamples, ValueTree } from "./values";
 
 function Panel(props: {
   title: string;
@@ -154,10 +155,14 @@ export function CodePanel(props: {
 /** The expression builder behind "Dynamische inhoud toevoegen". */
 export function ExpressionPanel(props: {
   value: string;
+  pipelineId: string;
+  /** The run on screen, preferred for example values. */
+  run: RunRef | null;
   parameters: string[];
   /** `sameItem`: runs in the same ForEach, so use the output for the current item. */
   upstream: { name: string; taskId: string; sameItem: boolean }[];
-  inForEach: boolean;
+  /** Task id of the ForEach around the activity. */
+  loop: string | null;
   onApply: (value: string) => void;
   onClose: () => void;
 }) {
@@ -177,10 +182,13 @@ export function ExpressionPanel(props: {
       area.current?.setSelectionRange(start + snippet.length, start + snippet.length);
     });
   };
+  const { samples, loading } = useSamples(props.pipelineId, props.run, [
+    ...props.upstream.map((u) => u.taskId),
+    ...(props.loop ? [props.loop] : []),
+  ]);
+  const items = props.loop && samples.get(props.loop);
+  const item = Array.isArray(items) ? items[0] : undefined;
   const groups: { title: string; empty?: string; items: [string, string][] }[] = [
-    ...(props.inForEach
-      ? [{ title: "ForEach", items: [["Huidig item", "item"]] as [string, string][] }]
-      : []),
     {
       title: "Parameters",
       empty: "Deze pipeline heeft nog geen parameters.",
@@ -188,11 +196,6 @@ export function ExpressionPanel(props: {
         name,
         /^[A-Za-z_]\w*$/.test(name) ? `params.${name}` : `params[${JSON.stringify(name)}]`,
       ]),
-    },
-    {
-      title: "Uitvoer van eerdere activiteiten",
-      empty: "Verbind eerst een voorgaande activiteit.",
-      items: props.upstream.map((u) => [u.name, `ti.xcom_pull(task_ids='${u.taskId}'${u.sameItem ? ", map_indexes=ti.map_index" : ""})`]),
     },
     {
       title: "Systeemvariabelen",
@@ -228,6 +231,40 @@ export function ExpressionPanel(props: {
           onChange={(_, d) => setText(d.value)}
         />
       </Field>
+      {props.loop && (
+        <section>
+          <h3>ForEach</h3>
+          <ValueTree
+            key={String(item !== undefined)}
+            open
+            label="Huidig item"
+            value={item}
+            expression="item"
+            onPick={insert}
+          />
+        </section>
+      )}
+      <section>
+        <h3>Uitvoer van eerdere activiteiten</h3>
+        {props.upstream.length === 0 && (
+          <p className="hint">Verbind eerst een voorgaande activiteit die iets doorgeeft.</p>
+        )}
+        {props.upstream.map((u) => (
+          <ValueTree
+            key={`${u.taskId}:${samples.has(u.taskId)}`}
+            open
+            label={u.name}
+            value={samples.get(u.taskId)}
+            expression={`ti.xcom_pull(task_ids='${u.taskId}'${u.sameItem ? ", map_indexes=ti.map_index" : ""})`}
+            onPick={insert}
+          />
+        ))}
+        {!loading && props.upstream.some((u) => !samples.has(u.taskId)) && (
+          <p className="hint">
+            Voer de pipeline een keer uit om hier ook de velden te kunnen kiezen.
+          </p>
+        )}
+      </section>
       {groups.map((group) => (
         <section key={group.title}>
           <h3>{group.title}</h3>

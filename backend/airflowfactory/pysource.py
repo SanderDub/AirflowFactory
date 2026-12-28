@@ -1,6 +1,7 @@
 """Helpers that turn values into Python source. All user input passes through here."""
 
 import ast
+import json
 import math
 from dataclasses import dataclass
 from typing import Any
@@ -13,10 +14,20 @@ class Raw:
     code: str
 
 
+@dataclass(frozen=True)
+class Typed:
+    """Named values of which some templates must give another type than text."""
+
+    values: dict[str, Any]
+    types: dict[str, str]
+
+
 def literal(value: Any) -> str:
     """Render a value as a Python literal, using readable triple quotes where safe."""
     if isinstance(value, Raw):
         return value.code
+    if isinstance(value, Typed):
+        return f"_typed({value.values!r}, {value.types!r})"
     if isinstance(value, str) and "\n" in value:
         candidate = f'"""{value}"""'
         try:
@@ -28,13 +39,18 @@ def literal(value: Any) -> str:
 
 
 def typed(type_: str, value: str) -> Any:
-    """Convert a parameter to its type. Templates stay text: Airflow renders them later."""
+    """Convert a parameter to its type. Templates stay text: they are rendered during the run."""
     if type_ == "string" or "{{" in value:
         return value
     if type_ == "bool":
         return {"true": True, "false": False}[value.strip().lower()]
     if type_ == "int":
         return int(value)
+    if type_ in ("array", "object"):
+        parsed = json.loads(value)
+        if not isinstance(parsed, list if type_ == "array" else dict):
+            raise ValueError(value)
+        return parsed
     number = float(value)
     if not math.isfinite(number):
         raise ValueError(value)
@@ -43,6 +59,12 @@ def typed(type_: str, value: str) -> Any:
 
 def parameters(items: list[dict[str, str]]) -> dict[str, Any]:
     return {p["name"]: typed(p["type"], p["value"]) for p in items}
+
+
+def templated_parameters(items: list[dict[str, str]]) -> dict[str, Any] | Typed:
+    """Parameters for an operator, where a template keeps the type of its parameter."""
+    types = {p["name"]: p["type"] for p in items if p["type"] != "string" and "{{" in p["value"]}
+    return Typed(parameters(items), types) if types else parameters(items)
 
 
 def duration(seconds: int) -> Raw:

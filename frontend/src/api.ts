@@ -5,7 +5,7 @@ export type ParamValue = string | number | boolean | Parameter[];
 
 export interface Parameter {
   name: string;
-  type: "string" | "int" | "float" | "bool";
+  type: "string" | "int" | "float" | "bool" | "array" | "object";
   value: string;
 }
 
@@ -58,7 +58,16 @@ export interface Pipeline extends Settings {
 export interface FieldDef {
   name: string;
   label: string;
-  kind: "text" | "code" | "boolean" | "number" | "parameters" | "headers" | "select" | "pipeline";
+  kind:
+    | "text"
+    | "code"
+    | "boolean"
+    | "number"
+    | "parameters"
+    | "headers"
+    | "select"
+    | "pipeline"
+    | "connection";
   required: boolean;
   default: ParamValue;
   help: string;
@@ -77,6 +86,8 @@ export interface ActivityType {
   description: string;
   provider: string;
   fields: FieldDef[];
+  /** Whether later activities can use a result of this one. */
+  has_output: boolean;
   /** Only containers, such as ForEach, have branches. */
   branches: { key: string; label: string }[];
 }
@@ -113,10 +124,25 @@ export interface TaskRun {
 }
 
 export interface StartOptions {
-  parameters: Record<string, string | number | boolean>;
+  parameters: Record<string, unknown>;
   /** Demo only: which activities fail, and what each If chooses, by activity id. */
   fail: string[];
   conditions: Record<string, boolean>;
+}
+
+/** What an activity received and returned. */
+export interface TaskData {
+  input: Record<string, unknown>;
+  output: unknown;
+  has_output: boolean;
+  /** The output is left out. */
+  too_large: boolean;
+}
+
+export interface Connection {
+  id: string;
+  type: string;
+  description: string;
 }
 
 export interface Config {
@@ -161,6 +187,9 @@ export interface Client {
   run(run: RunRef): Promise<Run>;
   tasks(run: RunRef): Promise<TaskRun[]>;
   log(run: RunRef, task: TaskRun): Promise<string>;
+  data(run: RunRef, task: TaskRun): Promise<TaskData>;
+  /** The connections in Airflow, without credentials. */
+  connections(): Promise<Connection[]>;
   cancel(run: RunRef): Promise<void>;
   /** Runs the failed activities again, and everything after them. */
   retry(run: RunRef): Promise<void>;
@@ -210,6 +239,11 @@ export const serverClient: Client = {
     });
     return request("GET", `${runPath(run)}/log?${query}`);
   },
+  data: (run, task) => {
+    const query = new URLSearchParams({ task_id: task.log_task_id, index: String(task.index) });
+    return request("GET", `${runPath(run)}/data?${query}`);
+  },
+  connections: () => request("GET", "/connections"),
   cancel: (run) => request("POST", `${runPath(run)}/cancel`),
   retry: (run) => request("POST", `${runPath(run)}/retry`),
 };

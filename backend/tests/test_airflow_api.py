@@ -2,8 +2,9 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from airflowfactory.airflow_api import Airflow, format_log, merge_tasks
+from airflowfactory.airflow_api import Airflow, format_log, merge_tasks, plain
 from airflowfactory.app import create_app
+from airflowfactory.codegen import version_line
 from airflowfactory.store import Store
 from test_backend import act, pipe, put
 
@@ -36,6 +37,11 @@ def test_iterations_stay_separate():
         ("a", 0): "success", ("a", 1): "failed"}
 
 
+def test_iterations_share_a_name():
+    renamed = instance("load", "success", 0) | {"task_display_name": "Load it"}
+    assert {r.name for r in merge_tasks([renamed, instance("load", "success", 1)])} == {"Load it"}
+
+
 def test_format_log():
     text = format_log([
         {"event": "::group::x"}, "plain",
@@ -46,10 +52,10 @@ def test_format_log():
 
 
 class FakeAirflow:
-    """Accepts only the newest token, and knows the DAG once `source` is set."""
+    """Accepts only the newest token, and knows the DAG once `doc` is set."""
 
     def __init__(self):
-        self.logins, self.source, self.calls, self.import_errors = 0, None, [], []
+        self.logins, self.doc, self.calls, self.import_errors = 0, None, [], []
 
     def __call__(self, request):
         path = request.url.path
@@ -59,10 +65,10 @@ class FakeAirflow:
             return httpx.Response(201, json={"access_token": f"t{self.logins}"})
         if request.headers["Authorization"] != f"Bearer t{max(self.logins, 2)}":
             return httpx.Response(401, json={"detail": "expired"})
-        if "/dagSources/" in path:
-            if self.source is None:
+        if path.endswith("/details"):
+            if self.doc is None:
                 return httpx.Response(404, json={"detail": "unknown"})
-            return httpx.Response(200, json={"content": self.source})
+            return httpx.Response(200, json={"doc_md": self.doc})
         if path.endswith("/importErrors"):
             return httpx.Response(200, json={"import_errors": self.import_errors})
         if path.endswith("/dagRuns"):
@@ -83,14 +89,14 @@ def test_start_waits_until_airflow_has_this_version(tmp_path):
 
     assert client.post(url, json={}).json() == {"run": None}  # unknown to Airflow
     assert fake.logins == 2  # the first token had expired
-    fake.source = "an older version"
+    fake.doc = "Made with AirflowFactory, version 0123456789ab."
     assert client.post(url, json={}).json() == {"run": None}
     assert ("POST", "/api/v2/dags/demo/dagRuns") not in fake.calls
 
     fake.import_errors = [{"filename": "demo.py", "stack_trace": "Traceback\nImportError: x\n"}]
     assert "ImportError: x" in client.post(url, json={}).json()["detail"]
 
-    fake.source = (tmp_path / "d" / "demo.py").read_text()
+    fake.doc = version_line((tmp_path / "d" / "demo.py").read_text())
     assert client.post(url, json={}).json()["run"]["id"] == "r1"
     assert ("PATCH", "/api/v2/dags/demo") in fake.calls  # taken off pause
 
@@ -111,3 +117,28 @@ def test_unreachable_airflow(tmp_path):
     client.post("/api/pipelines/demo/publish")
     reply = client.get("/api/runs")
     assert reply.status_code == 502 and "niet bereikbaar" in reply.json()["detail"]
+
+
+def test_plain_unwraps_stored_types():
+    def wrapped(name, data):
+        return {"__classname__": name, "__version__": 1, "__data__": data}
+
+    assert plain([{"a": wrapped("decimal.Decimal", "1.50")},
+                  wrapped("builtins.tuple", [1, wrapped("datetime.date", "2026-01-02")])]) == [
+        {"a": "1.50"}, [1, "2026-01-02"]]
+
+
+def test_connections_do_not_expose_credentials(tmp_path):
+    def reply(request):
+        if request.url.path == "/auth/token":
+            return httpx.Response(201, json={"access_token": "t"})
+        secret = {"password": "SECRET", "login": "SECRET", "host": "SECRET", "extra": "SECRET"}
+        return httpx.Response(200, json={"total_entries": 2, "connections": [
+            {"connection_id": "warehouse", "conn_type": "postgres", "description": None} | secret,
+            {"connection_id": "api", "conn_type": "http", "description": "x"} | secret]})
+
+    airflow = Airflow("http://airflow", client=httpx.Client(transport=httpx.MockTransport(reply)))
+    client = TestClient(create_app(Store(tmp_path / "p", tmp_path / "d"), airflow=airflow))
+    found = client.get("/api/connections")
+    assert [c["id"] for c in found.json()] == ["api", "warehouse"]
+    assert "SECRET" not in found.text

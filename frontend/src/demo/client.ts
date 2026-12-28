@@ -69,6 +69,11 @@ export const demoClient: Client = {
   run: async (run) => simulation.run(run),
   tasks: async (run) => simulation.tasks(run),
   log: async (run, task) => simulation.log(run, task),
+  data: async (run, task) => simulation.data(run, task),
+  connections: async () => [
+    { id: "teamchat", type: "http", description: "Voorbeeld: berichten naar het team" },
+    { id: "warehouse", type: "postgres", description: "Voorbeeld: datawarehouse" },
+  ],
   cancel: async (run) => simulation.cancel(run),
   retry: async (run) => simulation.retry(run),
   publish: async () => {

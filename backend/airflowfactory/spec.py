@@ -24,7 +24,7 @@ class Position(Model):
 
 class Parameter(Model):
     name: str
-    type: Literal["string", "int", "float", "bool"] = "string"
+    type: Literal["string", "int", "float", "bool", "array", "object"] = "string"
     value: str = ""
 
 

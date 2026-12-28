@@ -1,6 +1,7 @@
 import {
   ArrowRepeatAllFilled,
   BranchForkFilled,
+  DatabaseSearchFilled,
   CodePyRectangle16Filled,
   DatabaseFilled,
   type FluentIcon,
@@ -17,6 +18,7 @@ import type { ActivityType } from "./api";
 const ICONS: Record<string, FluentIcon> = {
   notebook: NotebookFilled,
   database: DatabaseFilled,
+  lookup: DatabaseSearchFilled,
   transform: LayerDiagonalFilled,
   python: CodePyRectangle16Filled,
   terminal: WindowConsoleFilled,

@@ -20,11 +20,20 @@ import { DEMO } from "./client";
 import type { ActivityNode } from "./graph";
 
 /** Null when the text does not fit the type. */
-function convert(type: Parameter["type"], text: string): string | number | boolean | null {
+function convert(type: Parameter["type"], text: string): unknown {
   if (type === "string") return text;
   if (type === "bool") {
     const value = text.trim().toLowerCase();
     return value === "true" ? true : value === "false" ? false : null;
+  }
+  if (type === "array" || type === "object") {
+    try {
+      const value = JSON.parse(text);
+      if (value === null || typeof value !== "object") return null;
+      return Array.isArray(value) === (type === "array") ? value : null;
+    } catch {
+      return null;
+    }
   }
   const value = Number(text);
   if (!text.trim() || !Number.isFinite(value)) return null;
@@ -46,7 +55,7 @@ export function RunPanel(props: {
   const conditionNodes = props.nodes.filter((n) => n.data.type === "if" && n.data.active);
   const start = () =>
     props.onStart({
-      parameters: Object.fromEntries(props.parameters.map((p, i) => [p.name, converted[i]!])),
+      parameters: Object.fromEntries(props.parameters.map((p, i) => [p.name, converted[i]])),
       fail,
       conditions,
     });
@@ -80,6 +89,11 @@ export function RunPanel(props: {
               wel de volgorde en voorwaarden zoals Airflow die toepast.
             </MessageBarBody>
           </MessageBar>
+        )}
+        {!DEMO && props.dirty && (
+          <p className="hint">
+            Je wijzigingen worden eerst opgeslagen en gepubliceerd naar Airflow.
+          </p>
         )}
         {!DEMO && props.scheduled && (
           <MessageBar intent="warning" layout="multiline">

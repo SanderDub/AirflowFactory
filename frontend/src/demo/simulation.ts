@@ -2,7 +2,7 @@
 // timetable, made up front with the same rules the generated DAG follows, and
 // its state is read off the clock.
 
-import type { Activity, Pipeline, Run, RunRef, StartOptions, TaskRun, TaskState } from "../api";
+import type { Activity, Pipeline, Run, RunRef, StartOptions, TaskData, TaskRun, TaskState } from "../api";
 
 type Outcome = "success" | "failed" | "skipped" | "blocked"; // blocked: after a failure
 
@@ -32,18 +32,40 @@ const KEY = "airflowfactory-runs";
 const read = (): StoredRun[] => JSON.parse(localStorage.getItem(KEY) ?? "[]");
 const write = (all: StoredRun[]) => localStorage.setItem(KEY, JSON.stringify(all.slice(0, 50)));
 
-function itemCount(activity: Activity): number {
+type Situation = Pick<StoredRun, "pipeline" | "taskIds" | "options">;
+
+/** Made-up output, with the column names that the query mentions. */
+function sampleOutput(activity: Activity): unknown {
+  const { params, type } = activity;
+  if (type === "http") return { status: "ok", data: [{ id: 1, naam: "voorbeeld" }] };
+  if (type === "python" || type === "bash") return "voorbeeld";
+  if (type === "sql") return params.push_result ? [["voorbeeld", 1]] : undefined;
+  if (type !== "lookup") return undefined;
+  const list = /select\s+(?:distinct\s+)?(.+?)\s+from\s/is.exec(String(params.sql))?.[1] ?? "";
+  const names = list.split(",").flatMap((part) => /(\w+)\s*$/.exec(part)?.[1] ?? []);
+  const columns = names.length ? names : ["kolom"];
+  const row = (n: number) => Object.fromEntries(columns.map((name) => [name, `${name}_${n}`]));
+  return (params.first_row ?? true) ? row(1) : [row(1), row(2), row(3)];
+}
+
+function sampleItems({ pipeline, taskIds, options }: Situation, loop: Activity): unknown[] {
+  const text = String(loop.params.items).trim();
   try {
-    const items = JSON.parse(String(activity.params.items).replaceAll("'", '"'));
-    if (Array.isArray(items)) return items.length;
+    const items = JSON.parse(text.replaceAll("'", '"'));
+    if (Array.isArray(items)) return items;
   } catch {
-    // An expression: its value only exists in Airflow.
+    // An expression. Recognise the ones that the editor inserts.
   }
-  return 3;
+  const parameter = options.parameters[/^\{\{ params\.(\w+) \}\}$/.exec(text)?.[1] ?? ""];
+  if (Array.isArray(parameter)) return parameter;
+  const source = /^\{\{ ti\.xcom_pull\(task_ids='(\w+)'\) \}\}$/.exec(text)?.[1];
+  const activity = pipeline.activities.find((a) => taskIds[a.id] === source);
+  const output = activity && sampleOutput(activity);
+  return Array.isArray(output) ? output : ["item_1", "item_2", "item_3"];
 }
 
 function plan(
-  { pipeline, taskIds, options }: Pick<StoredRun, "pipeline" | "taskIds" | "options">,
+  { pipeline, taskIds, options }: Situation,
   begin: number,
   previous: Slot[] = [],
 ): Pick<StoredRun, "slots" | "end" | "outcome"> {
@@ -75,7 +97,8 @@ function plan(
       let cursor = start + 500;
       let end = cursor;
       let outcome: Outcome = "success";
-      for (let item = 0; item < itemCount(a); item += 1) {
+      const count = sampleItems({ pipeline, taskIds, options }, a).length;
+      for (let item = 0; item < count; item += 1) {
         const result = scope(inside("body"), cursor + item * 150, item);
         end = Math.max(end, result.end);
         if (a.params.sequential) cursor = result.end;
@@ -210,6 +233,15 @@ export function log(_: RunRef, task: TaskRun): string {
     lines.push(`${time(task.end)} INFO '${task.name}' is geslaagd`);
   }
   return lines.join("\n");
+}
+
+export function data(ref: RunRef, task: TaskRun): TaskData {
+  const stored = find(read(), ref);
+  const activity = stored.pipeline.activities.find((a) => stored.taskIds[a.id] === task.task_id)!;
+  let output: unknown;
+  if (activity.type === "foreach") output = sampleItems(stored, activity);
+  else if (task.state === "success") output = sampleOutput(activity);
+  return { input: activity.params, output, has_output: output !== undefined, too_large: false };
 }
 
 export function cancel(ref: RunRef): void {

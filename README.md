@@ -71,6 +71,31 @@ mislukte activiteit. Hoe snel Airflow een nieuwe DAG ziet, bepaalt
 seconden). Uitvoeren haalt de DAG van pauze, dus een ingestelde planning wordt
 dan ook actief.
 
+Airflow neemt een wijziging hooguit eens per `[core]
+min_serialized_dag_update_interval` over (standaard 30 seconden, in
+`compose.yaml` direct). Uitvoeren wacht daarop, zodat nooit een oude versie
+draait.
+
+### Connecties en uitvoer
+
+Connecties beheer je in Airflow. De editor toont alleen naam, type en
+beschrijving; inloggegevens komen niet in deze app. Connecties uit
+omgevingsvariabelen of een kluis staan niet in de lijst, maar kun je wel typen.
+
+Lookup, Web, Python en Shell geven hun resultaat door, SQL als je dat aanzet. Per
+activiteit zie je bij een run de **Invoer** en **Uitvoer**. Na een eerste run kun
+je bij *Dynamische inhoud toevoegen* ook losse velden aanklikken, bijvoorbeeld
+`{{ item['naam'] }}` in een ForEach over een Lookup. JSON van Web is meteen
+bruikbaar als waarde.
+
+Parameters van een notebook of aangeroepen pipeline krijgen het type dat je
+kiest, ook met een expressie: een `Int` komt aan als getal, een `Array` als
+lijst. Past de waarde niet, dan mislukt de activiteit met een duidelijke melding.
+
+Uitvoer staat in de database van Airflow en is bedoeld voor kleine resultaten.
+Lookup geeft maximaal 5000 rijen; een ForEach gaat standaard tot 1024 items
+(`[core] max_map_length`).
+
 De demo heeft geen Airflow en **simuleert** runs met dezelfde regels voor
 volgorde en voorwaarden.
 
@@ -91,7 +116,7 @@ volgorde en voorwaarden.
 Airflow kent één trigger rule per taak. Alle verbindingen naar dezelfde
 activiteit moeten daarom dezelfde voorwaarde hebben; de editor controleert dat.
 
-Activiteiten: notebook (Papermill), SQL, dbt, Python, shell, pipeline uitvoeren,
+Activiteiten: notebook (Papermill), SQL, Lookup, dbt, Python, shell, pipeline uitvoeren,
 HTTP, wachten, ForEach en If. **Een type toevoegen** doe je met één `ActivityType` in
 `backend/airflowfactory/catalog.py`; palet, formulier, validatie en
 codegeneratie volgen daaruit.
@@ -117,10 +142,13 @@ Airflow wordt dat deel overgeslagen.
 
 - De voorwaarde "Upon skip": Airflow markeert taken na een fout als
   `upstream_failed` in plaats van overgeslagen, dus dat zou anders werken
-- Getypeerde dynamische inhoud: een parameter met `{{ ... }}` komt als tekst aan
+- Copy data: gebruik een notebook, Python of SQL. Een eigen kopieerblok zou voor
+  elke combinatie van bron en doel een connector vragen die iemand moet onderhouden
+- Uitvoer van een notebook doorgeven
 - Until, Switch en variabelen
 - Een ForEach begrenst het aantal tegelijk per activiteit, niet per hele iteratie;
-  "sequentieel" is daardoor minder strikt dan in Data Factory
+  "sequentieel" is daardoor minder strikt dan in Data Factory en de volgorde staat
+  niet vast
 - Login en rollen, publiceren via een Git-pull-request
 - Bescherming tegen twee mensen die tegelijk dezelfde pipeline bewerken: de
   laatste opslag wint

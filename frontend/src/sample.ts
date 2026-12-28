@@ -33,7 +33,7 @@ export const SAMPLE: Pick<
   parameters: [{ name: "dagen", type: "int", value: "7" }],
   activities: [
     activity(
-      "s1", "Klanten ophalen", "notebook", 0, 90,
+      "s1", "Klanten ophalen", "notebook", 0, 100,
       {
         input: "/opt/airflow/notebooks/klanten_ophalen.ipynb",
         output: "/opt/airflow/notebooks/out/klanten_{{ ds }}.ipynb",
@@ -42,8 +42,13 @@ export const SAMPLE: Pick<
       },
       { retries: 2 },
     ),
+    activity("s0", "Landen opzoeken", "lookup", 0, -60, {
+      conn_id: "warehouse",
+      sql: "SELECT code, naam FROM config.landen\nWHERE actief;",
+      first_row: false,
+    }),
     activity("s2", "Per land laden", "foreach", 340, 0, {
-      items: '["nl", "be", "de"]',
+      items: "{{ ti.xcom_pull(task_ids='landen_opzoeken') }}",
       sequential: false,
       batch_count: 20,
     }),
@@ -51,7 +56,7 @@ export const SAMPLE: Pick<
       "s2a", "Land opschonen", "sql", 0, 0,
       {
         conn_id: "warehouse",
-        sql: "DELETE FROM staging.klanten\nWHERE land = '{{ item }}'\n  AND email IS NULL;",
+        sql: "DELETE FROM staging.klanten\nWHERE land = '{{ item['code'] }}'\n  AND email IS NULL;",
         push_result: false,
       },
       { parent: { id: "s2", branch: "body" } },
@@ -60,7 +65,7 @@ export const SAMPLE: Pick<
       "s2b", "Land samenvoegen", "sql", 340, 0,
       {
         conn_id: "warehouse",
-        sql: "INSERT INTO mart.klanten\nSELECT * FROM staging.klanten\nWHERE land = '{{ item }}';",
+        sql: "INSERT INTO mart.klanten\nSELECT * FROM staging.klanten\nWHERE land = '{{ item['code'] }}';",
         push_result: false,
       },
       { parent: { id: "s2", branch: "body" } },
@@ -92,6 +97,7 @@ export const SAMPLE: Pick<
     }),
   ],
   dependencies: [
+    { source: "s0", target: "s2", condition: "success" },
     { source: "s1", target: "s2", condition: "success" },
     { source: "s2a", target: "s2b", condition: "success" },
     { source: "s2", target: "s3", condition: "success" },

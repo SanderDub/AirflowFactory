@@ -9,7 +9,7 @@ from fastapi.responses import JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from .airflow_api import Airflow, AirflowError, Run, TaskRun
+from .airflow_api import Airflow, AirflowError, Connection, Run, TaskData, TaskRun
 from .catalog import ACTIVITY_TYPES
 from .spec import Pipeline, PipelineId
 from .store import NotOurFile, Store
@@ -28,7 +28,7 @@ class Config(BaseModel):
 
 
 class StartRequest(BaseModel):
-    parameters: dict[str, str | int | float | bool] = {}
+    parameters: dict[str, Any] = {}
 
 
 class StartResult(BaseModel):
@@ -113,6 +113,10 @@ def create_app(
     def config() -> Config:
         return Config(can_run=airflow is not None, airflow_url=airflow_public_url)
 
+    @app.get("/api/connections")
+    def list_connections() -> list[Connection]:
+        return connected().connections()
+
     @app.get("/api/runs")
     def list_runs() -> list[Run]:
         published = [i for i in store.list_ids() if store.published_source(i) is not None]
@@ -141,6 +145,12 @@ def create_app(
         return PlainTextResponse(
             connected().log(pipeline_id, run_id, task_id, index, attempt)
         )
+
+    @app.get("/api/pipelines/{pipeline_id}/runs/{run_id:path}/data")
+    def task_data(
+        pipeline_id: PipelineId, run_id: str, task_id: str, index: int = -1
+    ) -> TaskData:
+        return connected().data(pipeline_id, run_id, task_id, index)
 
     @app.post("/api/pipelines/{pipeline_id}/runs/{run_id:path}/cancel", status_code=204)
     def cancel_run(pipeline_id: PipelineId, run_id: str) -> None:

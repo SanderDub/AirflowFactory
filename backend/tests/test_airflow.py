@@ -6,6 +6,8 @@ import os
 import sqlite3
 import subprocess
 import sys
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 import pytest
@@ -56,6 +58,7 @@ def test_every_activity_type_loads(home):
     write(home, pipe(
         act("nb", "notebook", input="a.ipynb", output="b.ipynb", parameters=[INT]),
         act("query", "sql", conn_id="db", sql="select 1\nfrom x"),
+        act("rows", "lookup", conn_id="db", sql="select 1"),
         act("models", "dbt"), act("code", "python"), act("shell"),
         act("child", "pipeline", pipeline="other", parameters=[INT]),
         act("call", "http", conn_id="api", endpoint="/x", headers=[{"name": "A", "type": "string", "value": "b"}], body="{}"),
@@ -68,7 +71,7 @@ def test_every_activity_type_loads(home):
         "from airflow.dag_processing.dagbag import DagBag; import sys\n"
         f"bag = DagBag({str(home / 'dags' / 'all_types.py')!r})\n"
         "assert not bag.import_errors, bag.import_errors\n"
-        "assert len(bag.dags['all_types'].tasks) == 9\n"
+        "assert len(bag.dags['all_types'].tasks) == 10\n"
     )
     result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True,
                             env={**os.environ, "AIRFLOW_HOME": str(home)})
@@ -163,3 +166,62 @@ def test_containers_run(home):
     assert rows == sorted([
         "yes-nl", "no-be", "after-be", "done-NL", "done-BE", "after_loop", "after_if", "on_error",
     ]), result.stdout[-3000:] + result.stderr[-3000:]
+
+
+class Api(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(b'{"data": [{"factor": 3}]}')
+
+    def log_message(self, *_):
+        pass
+
+
+def test_output_is_passed_on(home):
+    """Lookup and Web results reach later activities, with their types."""
+    server = HTTPServer(("127.0.0.1", 0), Api)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    database = home / "output.db"
+    with sqlite3.connect(database) as db:
+        db.executescript("create table tables (name text, days int); create table log (line text);"
+                         "insert into tables values ('orders', 7), ('customers', 30)")
+    notebook = home / "types.ipynb"
+    cells = [dict(NOTEBOOK["cells"][0], source="days = 0\nfactors = []\nname = 0"),
+             dict(NOTEBOOK["cells"][1], source=(
+                 "import sqlite3\n"
+                 f"with sqlite3.connect({str(database)!r}, timeout=20) as db:\n"
+                 "    db.execute('insert into log values (?)', (repr((days, factors, name)),))"))]
+    notebook.write_text(json.dumps(NOTEBOOK | {"cells": cells}))
+
+    write(home, pipe(
+        act("tables", "lookup", conn_id="db", sql="select * from tables", first_row=False),
+        act("biggest", "lookup", conn_id="db", sql="select max(days) as days from tables"),
+        act("nothing", "lookup", conn_id="db", sql="select * from tables where days > 99"),
+        act("api", "http", conn_id="api", endpoint="/x"),
+        act("loop", "foreach", items="{{ ti.xcom_pull(task_ids='tables') }}", batch_count=1),
+        inside("nb", "loop", "body", "notebook", input=str(notebook),
+               output=str(home / "types_{{ item['name'] }}.ipynb"), parameters=[
+                   {"name": "days", "type": "int", "value": "{{ item['days'] }}"},
+                   {"name": "name", "type": "string", "value": "{{ item['name'] }}"},
+                   {"name": "factors", "type": "array", "value":
+                    "{{ ti.xcom_pull(task_ids='api')['data'] }}"}]),
+        act("enough", "if", expression="{{ ti.xcom_pull(task_ids='biggest')['days'] > 7 "
+                                       "and ti.xcom_pull(task_ids='nothing') is none }}"),
+        inside("yes", "enough", "true", "sql", conn_id="db", sql="insert into log values ('yes')"),
+        deps=[("tables", "biggest", "success"), ("biggest", "nothing", "success"),
+              ("nothing", "api", "success"), ("api", "loop", "success"),
+              ("loop", "enough", "success")],
+        id="outputs",
+    ))
+    result = airflow(
+        home, "dags", "test", "outputs", NO_PROXY="127.0.0.1", no_proxy="127.0.0.1",
+        AIRFLOW_CONN_DB=json.dumps({"conn_type": "sqlite", "host": str(database)}),
+        AIRFLOW_CONN_API=json.dumps({"conn_type": "http", "host": "http://127.0.0.1",
+                                     "port": server.server_port}))
+    server.shutdown()
+    # Airflow does not promise an order between the iterations.
+    rows = sorted(r[0] for r in sqlite3.connect(database).execute("select line from log"))
+    assert rows == ["(30, [{'factor': 3}], 'customers')", "(7, [{'factor': 3}], 'orders')", "yes"], \
+        result.stdout[-3000:] + result.stderr[-3000:]
