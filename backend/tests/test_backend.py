@@ -75,6 +75,28 @@ def test_container_loop_is_reported():
     assert "rondverwijzen" in messages(pipe(first, second))
 
 
+def test_branches_inside_a_foreach_guard_themselves():
+    """Before Airflow 3.4 a branch operator does not skip anything in a mapped group."""
+    condition = act("check", "if", expression="{{ item }}")
+    outside = generate(pipe(condition, inside("yes", "check", "true")))
+    assert "BranchPythonOperator" in outside and "_gate" not in outside
+
+    code = generate(pipe(
+        act("loop", "foreach", items="[true]"),
+        inside("check", "loop", "body", "if", expression="{{ item }}"),
+        inside("yes", "check", "true"),
+    ))
+    assert "BranchPythonOperator" not in code
+    assert "return ['check__branch_1']" in code and "return ['check']" in code
+    assert "check__condition >> check__branch_1" in code and "check__branch_1 >> yes" in code
+    assert "check__condition >> yes" not in code and "check__branch_2" not in code
+
+
+def test_expression_is_refused_where_airflow_does_not_render_it():
+    call = act("a", "http", conn_id="{{ params.x }}", endpoint="/")
+    assert "dynamische inhoud kan hier niet" in messages(pipe(call))
+
+
 def test_inactive_container_leaves_out_its_activities():
     pipeline = pipe(act("a", "if") | {"active": False}, inside("b", "a", "true", "sql"))
     assert validate(pipeline) == []

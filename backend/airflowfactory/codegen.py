@@ -6,6 +6,8 @@ working without this application.
 Containers map to Airflow like this, where `<id>` is the container's task id:
 
 - If and Switch: `<id>__condition` branches to the chosen activities; `<id>` joins them.
+  Inside a ForEach, `<id>__branch_<n>` starts each branch and skips itself when it was
+  not chosen: before 3.4, Airflow runs all branches of a branch operator in a mapped group.
 - ForEach: `<id>__items` computes the list, a mapped task group runs per item,
   and `<id>` joins. Inside the group, `<id>__item` holds the current item.
 
@@ -21,7 +23,7 @@ from typing import Any
 
 from .catalog import ACTIVITY_TYPES, Rendered, branches_of
 from .helpers import HELPERS, IMPORTS, with_requirements
-from .naming import condition_id, item_id, items_id, task_ids
+from .naming import condition_id, gate_id, item_id, items_id, task_ids
 from .pysource import Call, Raw, Typed, duration, literal, parameters
 from .spec import Activity, Parent, Pipeline
 
@@ -192,6 +194,7 @@ class _Generator:
         """An If or a Switch."""
         name = self.names[activity.id]
         condition = condition_id(name)
+        python = "airflow.providers.standard.operators.python"
         targets = {d.target for d in self.pipeline.dependencies}
         sources = {d.source for d in self.pipeline.dependencies}
         branches = {}
@@ -201,8 +204,13 @@ class _Generator:
                 [self._entry(a) for a in children if a.id not in targets],
                 [self.names[a.id] for a in children if a.id not in sources],
             )
+        gates = {}
+        if loop:
+            gates = {key: gate_id(name, number)
+                     for number, (key, (starts, _)) in enumerate(branches.items(), 1) if starts}
         expression = literal(self._with_item(activity.params["expression"], loop))
-        chosen = {key: starts or [name] for key, (starts, _) in branches.items()}
+        chosen = {key: [gates[key]] if key in gates else starts or [name]
+                  for key, (starts, _) in branches.items()}
         if activity.type == "if":
             self.helpers.add("_condition")
             body = (
@@ -222,18 +230,25 @@ class _Generator:
             )
         self.functions.append(f"def _run_{condition}(**context):\n{body}")
         blocks = [self._task(
-            condition, activity, "BranchPythonOperator",
-            "airflow.providers.standard.operators.python",
+            condition, activity, "PythonOperator" if loop else "BranchPythonOperator", python,
             {"python_callable": Raw(f"_run_{condition}")}, indent, loop,
         )]
         for key in branches:
+            if key in gates:
+                self.helpers.add("_gate")
+                blocks.append(self._task(
+                    gates[key], activity, "PythonOperator", python,
+                    {"python_callable": Raw(f"_gate({condition!r})")}, indent, loop, first=False,
+                ))
             if body := self._scope(Parent(id=activity.id, branch=key), indent, loop):
                 blocks.append(body)
         blocks.append(self._join(activity, indent, loop))
         pad = " " * indent
         links = [f"{pad}{condition} >> {name}"]
-        for starts, ends in branches.values():
-            links += [f"{pad}{condition} >> {start}" for start in starts]
+        for key, (starts, ends) in branches.items():
+            if key in gates:
+                links.append(f"{pad}{condition} >> {gates[key]}")
+            links += [f"{pad}{gates.get(key, condition)} >> {start}" for start in starts]
             links += [f"{pad}{end} >> {name}" for end in ends]
         blocks.append("\n".join(links))
         return "\n\n".join(blocks)

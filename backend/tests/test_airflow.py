@@ -99,8 +99,9 @@ def test_templated_flags_match_airflow():
                 assert field.templated  # evaluated by a function in the DAG file
                 continue
             used = [k for k, v in rendered.kwargs.items() if "zzz" in str(v) or v == {"n": 42}]
-            assert used and field.templated == all(
-                k in operator.template_fields for k in used), (definition.type, field.name)
+            # Newer versions may template more than the oldest one we support.
+            assert used and (not field.templated or all(
+                k in operator.template_fields for k in used)), (definition.type, field.name)
 
 
 def test_pipeline_runs(home):
@@ -148,6 +149,12 @@ def test_containers_run(home):
         inside("no", "check", "false") | sql("no", "no-{{ item }}"),
         # Must not run for nl: it sits in the branch that was not chosen.
         inside("no_after", "check", "false") | sql("no_after", "after-{{ item }}"),
+        # Would fail when rendered for be; a nested choice, and a branch without activities.
+        inside("inner", "check", "true", "if", expression="{{ item == 'nl' }}"),
+        inside("deep", "inner", "true") | sql("deep", "deep-{{ {'nl': 1}[item] + 1 }}"),
+        inside("empty", "check", "false", "if", expression="{{ item == 'nl' }}"),
+        inside("wrong", "empty", "true") | sql("wrong"),
+        inside("after_empty", "check", "false") | sql("after_empty", "empty-{{ item }}"),
         inside("done", "loop", "body")
         | sql("done", "done-{{ ti.xcom_pull(task_ids='shout', map_indexes=ti.map_index) }}"),
         act("after_loop", "sql", conn_id="db", sql=log.format("after_loop")),
@@ -160,6 +167,7 @@ def test_containers_run(home):
         act("on_success", "sql", conn_id="db", sql=log.format("on_success")),
         deps=[("create_table", "loop", "success"), ("shout", "check", "success"),
               ("no", "no_after", "completion"), ("check", "done", "success"),
+              ("empty", "after_empty", "success"),
               ("loop", "after_loop", "success"), ("after_loop", "only_true", "success"),
               ("only_true", "after_if", "success"), ("after_if", "broken_loop", "success"),
               ("broken_loop", "on_error", "failure"), ("broken_loop", "on_success", "success")],
@@ -170,7 +178,7 @@ def test_containers_run(home):
                      AIRFLOW_CONN_DB=json.dumps({"conn_type": "sqlite", "host": str(database)}))
     rows = sorted(r[0] for r in sqlite3.connect(database).execute("select name from log"))
     assert rows == sorted([
-        "yes-nl", "no-be", "after-be", "done-NL", "done-BE", "after_loop", "after_if", "on_error",
+        "yes-nl", "deep-2", "no-be", "after-be", "empty-be", "done-NL", "done-BE", "after_loop", "after_if", "on_error",
     ]), result.stdout[-3000:] + result.stderr[-3000:]
 
 

@@ -161,6 +161,8 @@ def _check_value(field: FieldDef, value: Any) -> str | None:
         return f"{label}: moet tekst zijn."
     if field.required and not value.strip():
         return f"{label} is verplicht."
+    if not field.templated and field.language != "python" and "{{" in value:
+        return f"{label}: dynamische inhoud kan hier niet."
     if field.kind == "select" and value not in field.options:
         return f"{label}: '{value}' is geen geldige keuze."
     if field.kind == "pipeline" and not re.fullmatch(r"[\w.-]{1,250}", value):

@@ -319,7 +319,7 @@ ACTIVITY_TYPES: dict[str, ActivityType] = {
             "apache-airflow-providers-http", _http,
             [
                 FieldDef(name="conn_id", label="Connectie", kind="connection", required=True,
-                         templated=True, help="De connectie bevat host en inloggegevens"),
+                         help="De connectie bevat host en inloggegevens"),  # templated from Airflow 3.4
                 FieldDef(name="method", label="Methode", kind="select", default="GET",
                          required=True, options=["GET", "POST", "PUT", "PATCH", "DELETE"]),
                 FieldDef(name="endpoint", label="Endpoint", required=True, templated=True,

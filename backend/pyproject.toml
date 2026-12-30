@@ -16,7 +16,7 @@ dependencies = [
 dev = ["pytest", "jinja2"]
 # Lets the test suite load and run the generated DAGs in a real Airflow.
 airflow = [
-    "apache-airflow>=3.0,<4",
+    "apache-airflow>=3.3,<4",
     "apache-airflow-providers-standard",
     "apache-airflow-providers-common-sql",
     "apache-airflow-providers-papermill",

@@ -24,6 +24,16 @@ def _condition(expression, context):
         raise ValueError(f"The condition must be true or false, not {value!r}")
     return value''',
 
+    "_gate": '''\
+def _gate(condition):
+    """Lets the tasks after it run only in the iterations that chose this branch."""
+
+    def run(ti):
+        if ti.task_id not in ti.xcom_pull(task_ids=condition, map_indexes=ti.map_index):
+            raise AirflowSkipException("Another branch was chosen")
+
+    return run''',
+
     "_items": '''\
 def _items(expression, context):
     value = _evaluate(expression, context)
@@ -137,6 +147,7 @@ REQUIRES = {
 IMPORTS = {
     "_evaluate": {_JINJA, ("jinja2.nativetypes", "NativeEnvironment")},
     "_text": {_JINJA, ("jinja2", "Environment")},
+    "_gate": {("airflow.sdk.exceptions", "AirflowSkipException")},
     "_fail": {("airflow.sdk.exceptions", "AirflowFailException")},
 }
 
