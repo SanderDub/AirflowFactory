@@ -14,7 +14,7 @@ import {
 import { AddRegular, ArrowClockwiseRegular, DeleteRegular } from "@fluentui/react-icons";
 import CodeMirror from "@uiw/react-codemirror";
 import { type FocusEvent, type ReactElement, type ReactNode, useEffect, useState } from "react";
-import type { Connection, FieldDef, Parameter, ParamValue } from "./api";
+import type { Case, Connection, FieldDef, Parameter, ParamValue } from "./api";
 import { client } from "./client";
 
 export const LANGUAGES = { python: [python()], sql: [sql()], text: [] };
@@ -271,6 +271,8 @@ export function FieldInput(props: {
     control = (
       <PipelinePicker label={label} value={text} pipelines={props.pipelines} onChange={onChange} />
     );
+  } else if (field.kind === "cases") {
+    control = <CaseList cases={value as Case[]} onChange={onChange} />;
   } else if (field.kind === "connection") {
     control = <ConnectionPicker label={label} value={text} onChange={onChange} />;
   } else {
@@ -335,6 +337,41 @@ function PipelinePicker(props: {
         </Option>
       ))}
     </Combobox>
+  );
+}
+
+function CaseList(props: { cases: Case[]; onChange: (cases: Case[]) => void }) {
+  const { cases, onChange } = props;
+  return (
+    <div className="cases">
+      {cases.map((item, index) => (
+        <div key={item.key} className="with-button">
+          <Input
+            aria-label={`Case ${index + 1}`}
+            value={item.value}
+            onChange={(_, d) =>
+              onChange(cases.map((c) => (c === item ? { ...c, value: d.value } : c)))
+            }
+          />
+          <Tooltip content="Case met activiteiten verwijderen" relationship="label">
+            <Button
+              appearance="subtle"
+              icon={<DeleteRegular />}
+              onClick={() => onChange(cases.filter((c) => c !== item))}
+            />
+          </Tooltip>
+        </div>
+      ))}
+      <Button
+        appearance="subtle"
+        icon={<AddRegular />}
+        onClick={() =>
+          onChange([...cases, { key: `case_${crypto.randomUUID().slice(0, 8)}`, value: "" }])
+        }
+      >
+        Case toevoegen
+      </Button>
+    </div>
   );
 }
 

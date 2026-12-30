@@ -1,7 +1,13 @@
 // Mirrors backend/airflowfactory/spec.py and catalog.py.
 
 export type Condition = "success" | "failure" | "completion";
-export type ParamValue = string | number | boolean | Parameter[];
+/** A case of a Switch; `key` is the branch of its activities. */
+export interface Case {
+  key: string;
+  value: string;
+}
+
+export type ParamValue = string | number | boolean | Parameter[] | Case[];
 
 export interface Parameter {
   name: string;
@@ -67,7 +73,8 @@ export interface FieldDef {
     | "headers"
     | "select"
     | "pipeline"
-    | "connection";
+    | "connection"
+    | "cases";
   required: boolean;
   default: ParamValue;
   help: string;
@@ -88,7 +95,7 @@ export interface ActivityType {
   fields: FieldDef[];
   /** Whether later activities can use a result of this one. */
   has_output: boolean;
-  /** Only containers, such as ForEach, have branches. */
+  /** Only containers, such as ForEach, have branches. See `branchesOf` in graph.ts. */
   branches: { key: string; label: string }[];
 }
 
@@ -125,9 +132,9 @@ export interface TaskRun {
 
 export interface StartOptions {
   parameters: Record<string, unknown>;
-  /** Demo only: which activities fail, and what each If chooses, by activity id. */
+  /** Demo only: which activities fail, and which branch each If and Switch chooses, by activity id. */
   fail: string[];
-  conditions: Record<string, boolean>;
+  conditions: Record<string, string>;
 }
 
 /** What an activity received and returned. */

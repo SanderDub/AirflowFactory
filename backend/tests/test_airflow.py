@@ -14,6 +14,7 @@ import pytest
 
 from airflowfactory.catalog import ACTIVITY_TYPES
 from airflowfactory.codegen import generate
+from airflowfactory.pysource import Call
 from airflowfactory.validation import validate
 from test_backend import act, inside, pipe
 
@@ -59,6 +60,8 @@ def test_every_activity_type_loads(home):
         act("nb", "notebook", input="a.ipynb", output="b.ipynb", parameters=[INT]),
         act("query", "sql", conn_id="db", sql="select 1\nfrom x"),
         act("rows", "lookup", conn_id="db", sql="select 1"),
+        act("few", "filter", items="[1]", condition="{{ item }}"),
+        act("var", "variable", value="x"), act("stop", "fail", message="x"),
         act("models", "dbt"), act("code", "python"), act("shell"),
         act("child", "pipeline", pipeline="other", parameters=[INT]),
         act("call", "http", conn_id="api", endpoint="/x", headers=[{"name": "A", "type": "string", "value": "b"}], body="{}"),
@@ -71,7 +74,7 @@ def test_every_activity_type_loads(home):
         "from airflow.dag_processing.dagbag import DagBag; import sys\n"
         f"bag = DagBag({str(home / 'dags' / 'all_types.py')!r})\n"
         "assert not bag.import_errors, bag.import_errors\n"
-        "assert len(bag.dags['all_types'].tasks) == 10\n"
+        "assert len(bag.dags['all_types'].tasks) == 13\n"
     )
     result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True,
                             env={**os.environ, "AIRFLOW_HOME": str(home)})
@@ -92,9 +95,13 @@ def test_templated_flags_match_airflow():
             rendered = definition.render("x", definition.values({}) | {
                 "wait": True, "code": "pass", field.name: sample})
             operator = getattr(importlib.import_module(rendered.module), rendered.operator)
+            if any(isinstance(v, Call) for v in rendered.kwargs.values()):
+                assert field.templated  # evaluated by a function in the DAG file
+                continue
             used = [k for k, v in rendered.kwargs.items() if "zzz" in str(v) or v == {"n": 42}]
-            assert used and field.templated == all(
-                k in operator.template_fields for k in used), (definition.type, field.name)
+            # Newer versions may template more than the oldest one we support.
+            assert used and (not field.templated or all(
+                k in operator.template_fields for k in used)), (definition.type, field.name)
 
 
 def test_pipeline_runs(home):
@@ -142,6 +149,12 @@ def test_containers_run(home):
         inside("no", "check", "false") | sql("no", "no-{{ item }}"),
         # Must not run for nl: it sits in the branch that was not chosen.
         inside("no_after", "check", "false") | sql("no_after", "after-{{ item }}"),
+        # Would fail when rendered for be; a nested choice, and a branch without activities.
+        inside("inner", "check", "true", "if", expression="{{ item == 'nl' }}"),
+        inside("deep", "inner", "true") | sql("deep", "deep-{{ {'nl': 1}[item] + 1 }}"),
+        inside("empty", "check", "false", "if", expression="{{ item == 'nl' }}"),
+        inside("wrong", "empty", "true") | sql("wrong"),
+        inside("after_empty", "check", "false") | sql("after_empty", "empty-{{ item }}"),
         inside("done", "loop", "body")
         | sql("done", "done-{{ ti.xcom_pull(task_ids='shout', map_indexes=ti.map_index) }}"),
         act("after_loop", "sql", conn_id="db", sql=log.format("after_loop")),
@@ -154,6 +167,7 @@ def test_containers_run(home):
         act("on_success", "sql", conn_id="db", sql=log.format("on_success")),
         deps=[("create_table", "loop", "success"), ("shout", "check", "success"),
               ("no", "no_after", "completion"), ("check", "done", "success"),
+              ("empty", "after_empty", "success"),
               ("loop", "after_loop", "success"), ("after_loop", "only_true", "success"),
               ("only_true", "after_if", "success"), ("after_if", "broken_loop", "success"),
               ("broken_loop", "on_error", "failure"), ("broken_loop", "on_success", "success")],
@@ -164,7 +178,7 @@ def test_containers_run(home):
                      AIRFLOW_CONN_DB=json.dumps({"conn_type": "sqlite", "host": str(database)}))
     rows = sorted(r[0] for r in sqlite3.connect(database).execute("select name from log"))
     assert rows == sorted([
-        "yes-nl", "no-be", "after-be", "done-NL", "done-BE", "after_loop", "after_if", "on_error",
+        "yes-nl", "deep-2", "no-be", "after-be", "empty-be", "done-NL", "done-BE", "after_loop", "after_if", "on_error",
     ]), result.stdout[-3000:] + result.stderr[-3000:]
 
 
@@ -225,3 +239,46 @@ def test_output_is_passed_on(home):
     rows = sorted(r[0] for r in sqlite3.connect(database).execute("select line from log"))
     assert rows == ["(30, [{'factor': 3}], 'customers')", "(7, [{'factor': 3}], 'orders')", "yes"], \
         result.stdout[-3000:] + result.stderr[-3000:]
+
+
+def test_switch_filter_variable_and_fail(home):
+    database = home / "blocks.db"
+    with sqlite3.connect(database) as db:
+        db.execute("create table log (line text)")
+
+    def sql(text):
+        return {"conn_id": "db", "sql": f"insert into log values ('{text}')"}
+
+    cases = [{"key": "c1", "value": "nl"}, {"key": "c2", "value": "7"}]
+    write(home, pipe(
+        act("limit", "variable", type="int", value="{{ params.limit }}"),
+        act("big", "filter", items='[{"n": 5, "c": "nl"}, {"n": 20, "c": "be"}, {"n": 30, "c": "nl"}]',
+            condition="{{ item['n'] > ti.xcom_pull(task_ids='limit') }}"),
+        act("loop", "foreach", items="{{ ti.xcom_pull(task_ids='big') }}", batch_count=1),
+        inside("label", "loop", "body", "variable", value="{{ item['c'] }}-{{ item['n'] }}"),
+        # Here `item` is the ForEach item in the list, and the Filter item in the condition.
+        inside("own", "loop", "body", "filter", items="{{ [item['n'], 1] }}",
+               condition="{{ item > 1 }}"),
+        inside("which", "loop", "body", "switch", expression="{{ item['c'] }}", cases=cases),
+        inside("dutch", "which", "c1", "sql", **sql(
+            "nl {{ ti.xcom_pull(task_ids='label', map_indexes=ti.map_index) }} "
+            "{{ ti.xcom_pull(task_ids='own', map_indexes=ti.map_index) }}")),
+        inside("seven", "which", "c2", "sql", **sql("wrong")),
+        inside("other", "which", "default", "sql", **sql("default {{ item['c'] }}")),
+        act("number", "switch", expression="{{ params.limit - 3 }}", cases=cases),
+        inside("is_seven", "number", "c2", "sql", **sql("seven")),
+        inside("no_seven", "number", "default", "sql", **sql("wrong")),
+        act("stop", "fail", message="Limit was {{ params.limit }}") | {"retries": 3},
+        act("after", "sql", **sql("handled")),
+        deps=[("limit", "big", "success"), ("big", "loop", "success"),
+              ("label", "own", "success"), ("own", "which", "success"),
+              ("loop", "number", "success"), ("number", "stop", "success"),
+              ("stop", "after", "failure")],
+        parameters=[{"name": "limit", "type": "int", "value": "10"}], id="blocks",
+    ))
+    result = airflow(home, "dags", "test", "blocks",
+                     AIRFLOW_CONN_DB=json.dumps({"conn_type": "sqlite", "host": str(database)}))
+    output = result.stdout + result.stderr
+    rows = sorted(r[0] for r in sqlite3.connect(database).execute("select line from log"))
+    assert rows == ["default be", "handled", "nl nl-30 [30]", "seven"], output[-3000:]
+    assert "Limit was 10" in output

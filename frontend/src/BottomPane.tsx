@@ -19,7 +19,7 @@ import { type ReactNode, useContext, useEffect, useState } from "react";
 import type { Issue, Settings } from "./api";
 import { EditorContext } from "./ActivityNode";
 import { DurationInput, FieldInput, IntegerInput, ParameterTable, Row } from "./fields";
-import type { ActivityData, ActivityNode } from "./graph";
+import { type ActivityData, type ActivityNode, branchesOf } from "./graph";
 
 const MIN_HEIGHT = 120;
 
@@ -237,7 +237,7 @@ export function ActivityPane(props: {
     </>
   );
 
-  const branches = definition?.branches.map(({ key, label }) => {
+  const branches = branchesOf(definition, data.params).map(({ key, label }) => {
     const inside = contents({ id: node.id, branch: key });
     return (
       <Row key={key} label={label}>

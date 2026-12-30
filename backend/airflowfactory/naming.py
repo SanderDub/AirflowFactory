@@ -47,6 +47,10 @@ def condition_id(container: str) -> str:
     return f"{container}__condition"
 
 
+def gate_id(container: str, number: int) -> str:
+    return f"{container}__branch_{number}"
+
+
 def items_id(container: str) -> str:
     return f"{container}__items"
 

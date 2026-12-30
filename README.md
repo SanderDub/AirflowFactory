@@ -1,7 +1,8 @@
 # AirflowFactory
 
 Pipelines bouwen door blokjes te slepen en te verbinden, zoals in Azure Data
-Factory. Onder de motorkap ontstaan gewone Apache Airflow-DAGs (Airflow 3).
+Factory. Onder de motorkap ontstaan gewone Apache Airflow-DAGs (Airflow 3.3 of
+nieuwer; getest op 3.3.2 en 3.4.1).
 
 ```
 canvas (React Flow, Fluent UI) ──JSON-spec──▶ FastAPI ──valideren + genereren──▶ dags/<id>.py ──▶ Airflow
@@ -112,12 +113,15 @@ volgorde en voorwaarden.
 | Upon success / failure / completion | Groen vinkje / rood kruis / blauwe pijl | `all_success` / `all_failed` / `none_skipped` |
 | ForEach | ForEach, met `{{ item }}` | Mapped task group |
 | If Condition | If-voorwaarde | `BranchPythonOperator` in combinatie met een samenvoegtaak |
+| Switch | Switch; vergelijkt als tekst | Idem, met een tak per case |
+| Filter, Set variable | Filter, Variabele | `PythonOperator` |
+| Fail | Fail | `PythonOperator` met `AirflowFailException` (geen nieuwe pogingen) |
 
 Airflow kent één trigger rule per taak. Alle verbindingen naar dezelfde
 activiteit moeten daarom dezelfde voorwaarde hebben; de editor controleert dat.
 
 Activiteiten: notebook (Papermill), SQL, Lookup, dbt, Python, shell, pipeline uitvoeren,
-HTTP, wachten, ForEach en If. **Een type toevoegen** doe je met één `ActivityType` in
+HTTP, wachten, Variabele, Fail, ForEach, If, Switch en Filter. **Een type toevoegen** doe je met één `ActivityType` in
 `backend/airflowfactory/catalog.py`; palet, formulier, validatie en
 codegeneratie volgen daaruit.
 
@@ -136,7 +140,15 @@ cd backend && pip install -e '.[dev,airflow]' && pytest
 
 `tests/test_airflow.py` laadt alle activiteittypen in een echte Airflow en voert
 een pipeline met SQL, een notebook en alle drie de voorwaarden uit. Zonder
-Airflow wordt dat deel overgeslagen.
+Airflow wordt dat deel overgeslagen. GitHub draait het op 3.3.2
+(de nieuwste in Stackable, release 26.11) en 3.4.1.
+
+Airflow 3.2 wordt niet ondersteund: een activiteit na een If of Switch binnen een
+ForEach wordt daar overgeslagen, terwijl de run als geslaagd eindigt.
+
+Vóór Airflow 3.4 voert een branch-operator binnen een ForEach alle takken uit. Een
+If of Switch krijgt daar daarom per tak een extra taak (`<naam>__branch_1`), die de
+tak overslaat als hij niet gekozen is. Met de Kubernetes-executor is dat een extra pod.
 
 ## Nog niet aanwezig
 
@@ -145,7 +157,10 @@ Airflow wordt dat deel overgeslagen.
 - Copy data: gebruik een notebook, Python of SQL. Een eigen kopieerblok zou voor
   elke combinatie van bron en doel een connector vragen die iemand moet onderhouden
 - Uitvoer van een notebook doorgeven
-- Until, Switch en variabelen
+- Until: Airflow kent geen lussen
+- Een variabele die later in de run een andere waarde krijgt: Variabele berekent één
+  waarde en verandert daarna niet meer
+- Goedkeuring door een persoon: heeft pas zin als de app een login heeft
 - Een ForEach begrenst het aantal tegelijk per activiteit, niet per hele iteratie;
   "sequentieel" is daardoor minder strikt dan in Data Factory en de volgorde staat
   niet vast

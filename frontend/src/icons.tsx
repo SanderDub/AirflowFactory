@@ -1,6 +1,10 @@
 import {
   ArrowRepeatAllFilled,
   BranchForkFilled,
+  BracesVariableFilled,
+  DismissCircleFilled,
+  FilterFilled,
+  ArrowSplitFilled,
   DatabaseSearchFilled,
   CodePyRectangle16Filled,
   DatabaseFilled,
@@ -27,6 +31,10 @@ const ICONS: Record<string, FluentIcon> = {
   wait: TimerFilled,
   foreach: ArrowRepeatAllFilled,
   if: BranchForkFilled,
+  switch: ArrowSplitFilled,
+  filter: FilterFilled,
+  variable: BracesVariableFilled,
+  fail: DismissCircleFilled,
 };
 
 export function ActivityIcon({ type, size = 20 }: { type?: ActivityType; size?: number }) {

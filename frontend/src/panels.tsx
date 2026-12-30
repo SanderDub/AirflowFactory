@@ -161,6 +161,8 @@ export function ExpressionPanel(props: {
   parameters: string[];
   /** `sameItem`: runs in the same ForEach, so use the output for the current item. */
   upstream: { name: string; taskId: string; sameItem: boolean }[];
+  /** In the condition of a Filter, `item` is the item being judged. */
+  isFilter: boolean;
   /** Task id of the ForEach around the activity. */
   loop: string | null;
   onApply: (value: string) => void;
@@ -231,6 +233,17 @@ export function ExpressionPanel(props: {
           onChange={(_, d) => setText(d.value)}
         />
       </Field>
+      {props.isFilter && (
+        <section>
+          <h3>Filter</h3>
+          <ValueTree
+            label="Item uit de lijst (alleen in Voorwaarde)"
+            value={undefined}
+            expression="item"
+            onPick={insert}
+          />
+        </section>
+      )}
       {props.loop && (
         <section>
           <h3>ForEach</h3>

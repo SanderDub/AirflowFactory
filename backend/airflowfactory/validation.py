@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 from croniter import croniter
 from pydantic import BaseModel
 
-from .catalog import ACTIVITY_TYPES, FieldDef
+from .catalog import ACTIVITY_TYPES, FieldDef, branches_of, check_cases
 from .codegen import generate
 from .naming import ancestors, is_enabled, task_id, task_ids
 from .pysource import indent_code, typed
@@ -123,16 +123,23 @@ def _check_params(activity: Activity, pipeline_id: str) -> list[Issue]:
         add("Zet hier de SQL zelf neer, geen bestandsnaam.", "sql")
     if activity.type == "if" and "{{" not in values["expression"]:
         add("Gebruik een expressie, bijv. {{ params.dagen > 7 }}.", "expression")
+    if activity.type == "filter" and "{{" not in values["condition"]:
+        add("Gebruik een expressie, bijv. {{ item['aantal'] > 0 }}.", "condition")
+    if activity.type == "variable":
+        try:
+            typed(values["type"], values["value"])
+        except (KeyError, ValueError):
+            add(f"Geen geldige waarde voor het type {values['type']}.", "value")
     if activity.type == "foreach":
         if not 1 <= values["batch_count"] <= 50:
             add("Aantal tegelijk: kies 1 tot en met 50.", "batch_count")
-        if "{{" not in values["items"]:
-            try:
-                is_list = isinstance(ast.literal_eval(values["items"].strip()), list)
-            except (SyntaxError, ValueError):
-                is_list = False
-            if not is_list:
-                add('Items: gebruik een lijst zoals ["nl", "be"] of een expressie.', "items")
+    if activity.type in ("foreach", "filter") and "{{" not in values["items"]:
+        try:
+            is_list = isinstance(ast.literal_eval(values["items"].strip()), list)
+        except (SyntaxError, ValueError):
+            is_list = False
+        if not is_list:
+            add('Items: gebruik een lijst zoals ["nl", "be"] of een expressie.', "items")
     if activity.type == "pipeline" and values["pipeline"] == pipeline_id and values["wait"]:
         add("Een pipeline kan niet op zichzelf wachten.", "pipeline")
     return issues
@@ -148,14 +155,31 @@ def _check_value(field: FieldDef, value: Any) -> str | None:
     if field.kind in ("parameters", "headers"):
         message = _check_parameters(value)
         return message and f"{label}: {message}"
+    if field.kind == "cases":
+        return _check_cases(value)
     if not isinstance(value, str):
         return f"{label}: moet tekst zijn."
     if field.required and not value.strip():
         return f"{label} is verplicht."
+    if not field.templated and field.language != "python" and "{{" in value:
+        return f"{label}: dynamische inhoud kan hier niet."
     if field.kind == "select" and value not in field.options:
         return f"{label}: '{value}' is geen geldige keuze."
     if field.kind == "pipeline" and not re.fullmatch(r"[\w.-]{1,250}", value):
         return f"{label}: '{value}' is geen geldige DAG-ID."
+    return None
+
+
+def _check_cases(cases: Any) -> str | None:
+    if message := check_cases(cases):
+        return message
+    values = [c["value"] for c in cases]
+    if not 1 <= len(cases) <= 25:
+        return "Voeg 1 tot en met 25 cases toe."
+    if any(not v or v != v.strip() for v in values):
+        return "Elke case heeft een waarde nodig, zonder spaties aan het begin of eind."
+    if len(set(values)) < len(values):
+        return "Elke case moet een andere waarde hebben."
     return None
 
 
@@ -189,8 +213,7 @@ def _check_containers(pipeline: Pipeline) -> list[Issue]:
 
         if parent := activity.parent:
             container = by_id.get(parent.id)
-            definition = container and ACTIVITY_TYPES.get(container.type)
-            if not definition or parent.branch not in definition.branches:
+            if not container or parent.branch not in branches_of(container):
                 add("Deze activiteit zit in een onbekende container.")
                 continue
             chain = ancestors(activity, by_id)

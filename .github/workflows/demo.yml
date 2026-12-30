@@ -38,8 +38,30 @@ jobs:
         with:
           path: frontend/dist-demo
 
+  airflow:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        # The newest version in a Stackable release (26.11), and the newest of all.
+        version: ["3.3.2", "3.4.1"]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: >
+          pip install pytest httpx ipykernel "apache-airflow==${{ matrix.version }}"
+          apache-airflow-providers-common-sql apache-airflow-providers-http
+          apache-airflow-providers-papermill apache-airflow-providers-sqlite
+          -c "https://raw.githubusercontent.com/apache/airflow/constraints-${{ matrix.version }}/constraints-3.12.txt"
+      - run: python -m pytest tests/test_airflow.py
+        working-directory: backend
+
   deploy:
-    needs: build
+    needs: [build, airflow]
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     permissions:
